@@ -1,9 +1,10 @@
+import httpx
 import pytest
 from sqlalchemy import select
 
 from ggskills.catalog.corpus import CorpusSkill
 from ggskills.catalog.importer import import_skills
-from ggskills.db.models import Skill
+from ggskills.db.models import Skill, SkillFile, SkillVersion
 
 pytestmark = pytest.mark.docker
 
@@ -43,3 +44,46 @@ async def test_import_stores_open_skill_and_counts_missing(db_session):
     assert (report.listed_candidates, report.missing_repo) == (1, 1)
     skill = (await db_session.scalars(select(Skill))).one()
     assert (skill.status, skill.license, skill.path) == ("candidate", "MIT", "skills/demo")
+
+
+class ConfigurableGitHub(FakeGitHub):
+    def __init__(self, repo_license, files=None, sha="abc123", fail_repos=()):
+        super().__init__(repo_license, files)
+        self.sha = sha
+        self.fail_repos = set(fail_repos)
+
+    async def latest_commit_for_path(self, repo, path):
+        if repo in self.fail_repos:
+            raise httpx.ConnectError("down")
+        return self.sha
+
+
+async def test_skill_license_file_wins_over_repo(db_session):
+    files = {"SKILL.md": b"---\nname: demo\n---\n", "LICENSE.txt": b"Apache License\nVersion 2.0, January 2004"}
+    corpus = [CorpusSkill("o/r", "demo", 1, "x")]
+    report = await import_skills(db_session, ConfigurableGitHub(None, files), corpus, categorize=None)  # ty: ignore[invalid-argument-type]
+    assert report.listed_candidates == 1
+    assert (await db_session.scalars(select(Skill))).one().license == "Apache-2.0"
+    files["LICENSE.txt"] = b"All rights reserved"
+    report = await import_skills(db_session, ConfigurableGitHub("MIT", files), corpus, categorize=None)  # ty: ignore[invalid-argument-type]
+    assert report.excluded_license == 1
+
+
+async def test_reimport_idempotent_and_new_version(db_session):
+    corpus = [CorpusSkill("o/r", "demo", 10, "x")]
+    for _ in range(2):
+        await import_skills(db_session, ConfigurableGitHub("MIT"), corpus, categorize=None)  # ty: ignore[invalid-argument-type]
+    assert len((await db_session.scalars(select(Skill))).all()) == 1
+    assert len((await db_session.scalars(select(SkillVersion))).all()) == 1
+    assert len((await db_session.scalars(select(SkillFile))).all()) == 1
+    await import_skills(db_session, ConfigurableGitHub("MIT", sha="def456"), corpus, categorize=None)  # ty: ignore[invalid-argument-type]
+    versions = (await db_session.scalars(select(SkillVersion))).all()
+    assert sorted(v.commit_sha for v in versions) == ["abc123", "def456"]
+    assert all(v.status == "pending" for v in versions)
+
+
+async def test_http_error_isolated_per_skill(db_session):
+    corpus = [CorpusSkill("bad/repo", "demo", 5, "y"), CorpusSkill("o/r", "demo", 10, "x")]
+    gh = ConfigurableGitHub("MIT", fail_repos={"bad/repo"})
+    report = await import_skills(db_session, gh, corpus, categorize=None)  # ty: ignore[invalid-argument-type]
+    assert (report.listed_candidates, report.missing_repo) == (1, 1)

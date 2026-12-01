@@ -4,6 +4,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import zlib
 from pathlib import Path, PurePosixPath
 
 import httpx
@@ -40,6 +41,11 @@ def front_matter(text: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _safe_rel(rel: str) -> bool:
+    """A relative archive path with no absolute prefix, empty components, or `..`/`.` segments."""
+    return bool(rel) and not rel.startswith("/") and all(part not in ("", ".", "..") for part in rel.split("/"))
+
+
 class _Tarball:
     def __init__(self, path: Path):
         self.path = path
@@ -59,7 +65,10 @@ class _Tarball:
                     continue
                 name = front_matter(f.read().decode("utf-8", errors="replace")).get("name")
                 if isinstance(name, str):
-                    folder = str(PurePosixPath(member.name[len(self.prefix) :]).parent)
+                    rel = member.name[len(self.prefix) :]
+                    if not _safe_rel(rel):
+                        continue
+                    folder = str(PurePosixPath(rel).parent)
                     self.names.setdefault(name, []).append("" if folder == "." else folder)
         for folders in self.names.values():
             folders.sort(key=lambda p: (p.count("/"), p))
@@ -112,15 +121,24 @@ class GitHub:
             return self._tarballs[repo]
 
     async def _download(self, repo: str) -> _Tarball | None:
+        """None when the repo can't be had (missing, blocked, too large, HTTP/network error, corrupt archive)."""
         dest = Path(self._tmp.name) / (repo.replace("/", "__") + ".tar.gz")
+        try:
+            if not await self._stream_to(repo, dest):
+                return None
+            return await asyncio.to_thread(_Tarball, dest)
+        except httpx.HTTPError, tarfile.TarError, EOFError, zlib.error, OSError:
+            dest.unlink(missing_ok=True)
+            return None
+
+    async def _stream_to(self, repo: str, dest: Path) -> bool:
         for attempt in (0, 1):
-            wait = 0.0
             async with self._client.stream("GET", f"/repos/{repo}/tarball") as resp:
                 if resp.status_code in (403, 429) and attempt == 0:
                     wait = _retry_wait(resp)
                 else:
                     if resp.status_code in (404, 409, 451):
-                        return None
+                        return False
                     resp.raise_for_status()
                     size = 0
                     with dest.open("wb") as out:
@@ -131,12 +149,10 @@ class GitHub:
                             out.write(chunk)
                     if size > MAX_TARBALL_BYTES:
                         dest.unlink(missing_ok=True)
-                        return None
-                    break
+                        return False
+                    return True
             await asyncio.sleep(wait)
-        else:
-            return None
-        return await asyncio.to_thread(_Tarball, dest)
+        return False
 
     async def skill_folder_path(self, repo: str, skill_name: str) -> str | None:
         tb = await self._tarball(repo)
@@ -161,12 +177,15 @@ def _extract(tb: _Tarball, path: str) -> dict[str, bytes]:
         for member in tar:
             if not member.isfile() or not member.name.startswith(root):
                 continue
+            rel = member.name[len(root) :]
+            if not _safe_rel(rel):
+                continue
             total += member.size
             if total > MAX_FOLDER_BYTES:
                 raise ValueError(f"skill folder {path} exceeds {MAX_FOLDER_BYTES} bytes")
             f = tar.extractfile(member)
             if f is not None:
-                files[member.name[len(root) :]] = f.read()
+                files[rel] = f.read()
     return files
 
 

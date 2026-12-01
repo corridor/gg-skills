@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,14 +36,14 @@ async def import_skills(
         try:
             sha = await gh.latest_commit_for_path(repo, folder)
             files = await gh.fetch_folder(repo, folder, sha)
-        except ValueError, LookupError:
+            if repo not in repo_licenses:
+                repo_licenses[repo] = await gh.repo_license(repo)
+        except ValueError, LookupError, httpx.HTTPError:
             report.missing_repo += 1
             continue
         if "SKILL.md" not in files:
             report.missing_repo += 1
             continue
-        if repo not in repo_licenses:
-            repo_licenses[repo] = await gh.repo_license(repo)
         spdx = effective_license(files, repo_licenses[repo])
         if spdx is None or not is_open(spdx):
             report.excluded_license += 1
@@ -76,5 +77,6 @@ async def import_skills(
             await session.flush()
             session.add_all(SkillFile(version_id=version.id, path=p, content=c) for p, c in files.items())
         report.listed_candidates += 1
+        await session.commit()  # keep progress if a later skill fails
     await session.flush()
     return report
