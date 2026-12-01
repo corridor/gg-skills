@@ -1,6 +1,6 @@
 """Pure battle rules: no I/O, no database access."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -57,8 +57,12 @@ def visible_events(rows: Sequence[BattleEvent], *, revealed: bool) -> list[Battl
     return [r for r in rows if r.kind != "init" and (revealed or not r.hidden_before_vote)]
 
 
-def name_leaked(rows: Sequence[BattleEvent], skill_name: str) -> bool:
-    """Whether the skill's name appears in any text or tool-call summary the visitor sees before voting."""
+def name_leaked(rows: Sequence[BattleEvent], skill_name: str, files: Mapping[str, bytes] | None = None) -> bool:
+    """Whether the skill's name appears in anything the visitor sees before voting.
+
+    That is: visible text and tool-call summaries, plus the paths and UTF-8 text of the files the agents made.
+    Files that aren't valid UTF-8 are skipped.
+    """
     needle = skill_name.casefold()
     if not needle:
         return False
@@ -70,5 +74,14 @@ def name_leaked(rows: Sequence[BattleEvent], skill_name: str) -> bool:
         else:
             continue
         if isinstance(shown, str) and needle in shown.casefold():
+            return True
+    for path, data in (files or {}).items():
+        if needle in path.casefold():
+            return True
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if needle in text.casefold():
             return True
     return False

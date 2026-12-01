@@ -1,3 +1,4 @@
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -10,6 +11,7 @@ import pytest_asyncio
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+from ggskills.battles import runner
 from ggskills.battles.files import LocalFileStore
 from ggskills.battles.runner import RunnerDeps, run_first_turn
 from ggskills.config import Settings
@@ -81,6 +83,23 @@ class Script:
     on_exec: Callable[[Mapping[str, str]], Awaitable[None]] | None = None
     write_raises: Exception | None = None
     collect_raises: Exception | None = None
+    on_close: Callable[[], Awaitable[None]] | None = None
+    close_hangs: bool = False
+
+
+def gateway(maker, *, input_tokens: int = 0, output_tokens: int = 0, upstream_errors: int = 0):
+    """An on_exec hook that records usage on the token this side was given, as the gateway would."""
+
+    async def hook(env: Mapping[str, str]) -> None:
+        token_hash = hash_token(env["FAKE_API_KEY"])
+        async with maker() as s:
+            if input_tokens or output_tokens:
+                await add_usage(s, token_hash, input_tokens, output_tokens)
+            for _ in range(upstream_errors):
+                await add_upstream_error(s, token_hash)
+            await s.commit()
+
+    return hook
 
 
 class FakeSandbox:
@@ -93,6 +112,7 @@ class FakeSandbox:
         self.write_calls = 0
         self.exec_calls: list[tuple[list[str], dict[str, str], str, float]] = []
         self.collected_roots: list[str] = []
+        self.close_calls = 0
         self.closed = False
 
     async def write_files(self, files: Mapping[str, bytes]) -> None:
@@ -130,6 +150,11 @@ class FakeSandbox:
         return dict(self.script.files)
 
     async def close(self) -> None:
+        self.close_calls += 1
+        if self.script.on_close is not None:
+            await self.script.on_close()
+        if self.script.close_hangs:
+            await asyncio.Event().wait()
         self.closed = True
 
 
@@ -262,7 +287,7 @@ async def test_happy_path_ready(maker, seed, tmp_path):
     assert box_a.write_calls == 0 and box_a.written == {}
     assert box_b.written == {f"/home/agent/.fake/skills/{SKILL}/{p}": c for p, c in SKILL_FILES.items()}
 
-    # the skill side is told to use the skill; both share one token and run in /workspace
+    # the skill side is told to use the skill; both run in /workspace with the same limits
     harness = FakeHarness()
     ((argv_a, env_a, cwd_a, timeout_a),) = box_a.exec_calls
     ((argv_b, env_b, cwd_b, timeout_b),) = box_b.exec_calls
@@ -270,14 +295,16 @@ async def test_happy_path_ready(maker, seed, tmp_path):
     assert argv_b == harness.first_turn_argv(TASK, SKILL, "fake-1")
     assert cwd_a == cwd_b == "/workspace"
     assert timeout_a == timeout_b == 42
-    assert env_a == env_b
-    assert env_a["FAKE_BASE_URL"] == deps.settings.gateway_internal_url
+    assert env_a["FAKE_BASE_URL"] == env_b["FAKE_BASE_URL"] == deps.settings.gateway_internal_url
 
-    # one token, issued with the battle's cap, revoked at the end
-    assert len(tokens) == 1
-    assert tokens[0].revoked is True
-    assert tokens[0].token_cap == deps.settings.per_battle_token_cap
-    assert tokens[0].token_hash == hash_token(env_a["FAKE_API_KEY"])
+    # each side gets its own token with the per-side cap; all are revoked at the end
+    assert env_a["FAKE_API_KEY"] != env_b["FAKE_API_KEY"]
+    by_token_side = {t.side: t for t in tokens}
+    assert len(tokens) == 2 and sorted(by_token_side) == ["a", "b"]
+    for side, env in (("a", env_a), ("b", env_b)):
+        assert by_token_side[side].token_hash == hash_token(env["FAKE_API_KEY"])
+        assert by_token_side[side].token_cap == deps.settings.per_side_token_cap
+        assert by_token_side[side].revoked is True
 
     assert box_a.closed and box_b.closed
 
@@ -340,6 +367,8 @@ async def test_files_collected(maker, seed, tmp_path):
     assert await deps.files.get(f"{battle_id}/a/src/app.js") == b"1"
     assert await deps.files.get(f"{battle_id}/b/README.md") == b"# b"
     assert all(box.collected_roots == ["/workspace"] for box in provider.created)
+    battle, _, _ = await load(maker, battle_id)
+    assert battle.name_leaked is False
     async with maker() as s:
         rows = (await s.scalars(select(BattleFile).where(BattleFile.battle_id == battle_id))).all()
     assert {(r.side, r.path, r.size, r.storage_key) for r in rows} == {
@@ -351,14 +380,8 @@ async def test_files_collected(maker, seed, tmp_path):
 
 async def test_cli_failure_with_upstream_errors_is_infra(maker, seed, tmp_path):
     battle_id = await seed(skill_side="a")
-
-    async def gateway_saw_upstream_error(env: Mapping[str, str]) -> None:
-        async with maker() as s:
-            await add_upstream_error(s, hash_token(env["FAKE_API_KEY"]))
-            await s.commit()
-
     crashed = Script(
-        [ev("init", session_id="sess-b", version="9.9.9")], exit_code=1, on_exec=gateway_saw_upstream_error
+        [ev("init", session_id="sess-b", version="9.9.9")], exit_code=1, on_exec=gateway(maker, upstream_errors=1)
     )
     provider = FakeProvider([Script(side_lines("sess-a", skill=True)), crashed])
 
@@ -372,16 +395,14 @@ async def test_cli_failure_with_upstream_errors_is_infra(maker, seed, tmp_path):
 
 async def test_cli_failure_at_token_cap_is_auto_loss(maker, seed, tmp_path):
     battle_id = await seed(skill_side="a")
-
-    async def burn_budget(env: Mapping[str, str]) -> None:
-        async with maker() as s:
-            await add_usage(s, hash_token(env["FAKE_API_KEY"]), 60, 40)
-            await s.commit()
-
-    out_of_budget = Script([ev("init", session_id="sess-a", version="9.9.9")], exit_code=1, on_exec=burn_budget)
+    out_of_budget = Script(
+        [ev("init", session_id="sess-a", version="9.9.9")],
+        exit_code=1,
+        on_exec=gateway(maker, input_tokens=60, output_tokens=40),
+    )
     provider = FakeProvider([out_of_budget, Script(side_lines("sess-b"))])
 
-    await run_first_turn(battle_id, deps_for(maker, provider, tmp_path, per_battle_token_cap=100))
+    await run_first_turn(battle_id, deps_for(maker, provider, tmp_path, per_side_token_cap=100))
 
     battle, _, _ = await load(maker, battle_id)
     assert battle.status == "auto"
@@ -417,7 +438,7 @@ async def test_unexpected_error_voids_and_cleans_up(maker, seed, tmp_path):
     assert battle.status == "void"
     assert battle.failure == {"side": "both", "reason": "infra"}
     assert battle.finished_at is not None
-    assert len(tokens) == 1 and tokens[0].revoked is True
+    assert len(tokens) == 2 and all(t.revoked for t in tokens)
     assert all(box.closed for box in provider.created)
 
 
@@ -469,3 +490,98 @@ async def test_name_leak_recorded(maker, seed, tmp_path):
     battle, _, _ = await load(maker, battle_id)
     assert battle.status == "ready"
     assert battle.name_leaked is True
+
+
+async def test_name_leak_in_files_recorded(maker, seed, tmp_path):
+    battle_id = await seed(skill_side="a")
+    provider = FakeProvider(
+        [
+            Script(side_lines("sess-a", skill=True), files={"index.html": b"<h1>a</h1>"}),
+            Script(side_lines("sess-b"), files={"index.html": b"<!-- frontend-design --><h1>b</h1>"}),
+        ]
+    )
+
+    await run_first_turn(battle_id, deps_for(maker, provider, tmp_path))
+
+    battle, _, _ = await load(maker, battle_id)
+    assert battle.status == "ready"
+    assert battle.name_leaked is True
+
+
+async def test_other_sides_cap_does_not_change_classification(maker, seed, tmp_path):
+    battle_id = await seed(skill_side="a")
+    crashed = Script([ev("text", text="hm")], exit_code=1, on_exec=gateway(maker, input_tokens=5, output_tokens=5))
+    # the baseline spends its whole budget and still finishes
+    spender = Script(side_lines("sess-b"), on_exec=gateway(maker, input_tokens=90, output_tokens=10))
+    provider = FakeProvider([crashed, spender])
+
+    await run_first_turn(battle_id, deps_for(maker, provider, tmp_path, per_side_token_cap=100))
+
+    battle, _, _ = await load(maker, battle_id)
+    assert battle.status == "auto"
+    assert battle.result == "baseline"
+    assert battle.failure == {"side": "a", "reason": "crashed"}
+
+
+async def test_other_sides_upstream_errors_do_not_change_classification(maker, seed, tmp_path):
+    battle_id = await seed(skill_side="a")
+    crashed = Script([ev("text", text="hm")], exit_code=1)
+    # the baseline's CLI retried through an upstream error and finished
+    retried = Script(side_lines("sess-b"), on_exec=gateway(maker, upstream_errors=2))
+    provider = FakeProvider([crashed, retried])
+
+    await run_first_turn(battle_id, deps_for(maker, provider, tmp_path))
+
+    battle, _, _ = await load(maker, battle_id)
+    assert battle.status == "auto"
+    assert battle.result == "baseline"
+    assert battle.failure == {"side": "a", "reason": "crashed"}
+
+
+async def test_timeout_with_own_upstream_errors_is_infra(maker, seed, tmp_path):
+    battle_id = await seed(skill_side="a")
+    # the provider was down, so the CLI kept retrying until the turn timed out
+    stuck = Script(
+        [ev("init", session_id="sess-a", version="9.9.9")],
+        raises=SandboxTimeout("command timed out after 42s"),
+        on_exec=gateway(maker, upstream_errors=3),
+    )
+    provider = FakeProvider([stuck, Script(side_lines("sess-b"))])
+
+    await run_first_turn(battle_id, deps_for(maker, provider, tmp_path))
+
+    battle, _, _ = await load(maker, battle_id)
+    assert battle.status == "void"
+    assert battle.result is None
+    assert battle.failure == {"side": "a", "reason": "infra"}
+
+
+async def test_hung_close_still_finishes_the_battle(maker, seed, tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "CLOSE_TIMEOUT_S", 0.2)
+    battle_id = await seed(skill_side="a")
+    seen_at_close: list[tuple[str, bool]] = []
+
+    async def check_outcome_saved() -> None:
+        async with maker() as s:
+            battle = await s.get(Battle, battle_id)
+            assert battle is not None
+            seen_at_close.append((battle.status, battle.finished_at is not None))
+
+    provider = FakeProvider(
+        [
+            Script(side_lines("sess-a", skill=True), on_close=check_outcome_saved, close_hangs=True),
+            Script(side_lines("sess-b")),
+        ]
+    )
+
+    await asyncio.wait_for(run_first_turn(battle_id, deps_for(maker, provider, tmp_path)), 10)
+
+    battle, _, tokens = await load(maker, battle_id)
+    assert battle.status == "ready"
+    assert battle.finished_at is not None
+    # the outcome was saved before any sandbox was closed
+    assert seen_at_close == [("ready", True)]
+    assert len(tokens) == 2 and all(t.revoked for t in tokens)
+    box_a, box_b = provider.created
+    assert box_a.close_calls == 1 and not box_a.closed
+    assert box_b.closed

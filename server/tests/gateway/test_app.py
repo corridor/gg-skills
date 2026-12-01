@@ -22,7 +22,7 @@ def client_for(db_session, handler):
 async def test_revoked_token_rejected(db_session):
     calls = []
     battle_id = await make_battle(db_session)
-    token = await issue_token(db_session, battle_id, ttl_s=60, token_cap=1000)
+    token = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=1000)
     await revoke_tokens(db_session, battle_id)
     async with client_for(db_session, lambda r: calls.append(r) or httpx.Response(200)) as c:
         r = await c.post("/anthropic/v1/messages", headers={"x-api-key": token}, json={})
@@ -33,7 +33,7 @@ async def test_revoked_token_rejected(db_session):
 async def test_over_cap_rejected(db_session):
     calls = []
     battle_id = await make_battle(db_session)
-    token = await issue_token(db_session, battle_id, ttl_s=60, token_cap=100)
+    token = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=100)
     row = await check_token(db_session, token)
     await add_usage(db_session, row.token_hash, 60, 40)
     async with client_for(db_session, lambda r: calls.append(r) or httpx.Response(200)) as c:
@@ -51,7 +51,7 @@ async def test_unknown_route_404_and_healthz(db_session):
 async def test_key_swapped(db_session):
     seen = []
     battle_id = await make_battle(db_session)
-    token = await issue_token(db_session, battle_id, ttl_s=60, token_cap=1000)
+    token = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=1000)
 
     def handler(request):
         seen.append(request)
@@ -78,7 +78,7 @@ async def test_key_swapped(db_session):
 
 async def test_streams_without_buffering(db_session):
     battle_id = await make_battle(db_session)
-    token = await issue_token(db_session, battle_id, ttl_s=60, token_cap=1000)
+    token = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=1000)
     chunks = [
         b'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10}}}\n\n',
         b'event: message_delta\ndata: {"type":"message_delta","usage":{"output_tokens":5}}\n\n',
@@ -140,7 +140,7 @@ async def test_streams_without_buffering(db_session):
 
 async def test_upstream_5xx_counts_error(db_session):
     battle_id = await make_battle(db_session)
-    token = await issue_token(db_session, battle_id, ttl_s=60, token_cap=1000)
+    token = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=1000)
     async with client_for(db_session, lambda r: httpx.Response(503)) as c:
         r = await c.post("/anthropic/v1/messages", headers={"x-api-key": token}, json={})
     assert r.status_code == 502
@@ -149,7 +149,7 @@ async def test_upstream_5xx_counts_error(db_session):
 
 async def test_connection_error_counts_error(db_session):
     battle_id = await make_battle(db_session)
-    token = await issue_token(db_session, battle_id, ttl_s=60, token_cap=1000)
+    token = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=1000)
 
     def handler(request):
         raise httpx.ConnectError("boom")
@@ -163,7 +163,7 @@ async def test_connection_error_counts_error(db_session):
 async def test_disallowed_routes_404_without_upstream(db_session):
     calls = []
     battle_id = await make_battle(db_session)
-    token = await issue_token(db_session, battle_id, ttl_s=60, token_cap=1000)
+    token = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=1000)
     async with client_for(db_session, lambda r: calls.append(r) or httpx.Response(200)) as c:
         auth = {"authorization": f"Bearer {token}"}
         assert (await c.get("/openai/v1/files", headers=auth)).status_code == 404
@@ -179,7 +179,7 @@ async def test_disallowed_routes_404_without_upstream(db_session):
 async def test_query_kept_and_org_headers_dropped(db_session):
     seen = []
     battle_id = await make_battle(db_session)
-    token = await issue_token(db_session, battle_id, ttl_s=60, token_cap=1000)
+    token = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=1000)
 
     def handler(request):
         seen.append(request)
@@ -199,7 +199,7 @@ async def test_query_kept_and_org_headers_dropped(db_session):
 
 async def test_usage_recorded_after_client_disconnect(db_session):
     battle_id = await make_battle(db_session)
-    token = await issue_token(db_session, battle_id, ttl_s=60, token_cap=1000)
+    token = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=1000)
     first = b'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10}}}\n\n'
 
     class Hang(httpx.AsyncByteStream):

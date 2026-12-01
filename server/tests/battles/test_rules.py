@@ -133,3 +133,21 @@ def test_name_leaked():
     assert name_leaked([*quiet, row("text", text="I'll use the Frontend-Design skill.")], name) is True
     assert name_leaked([*quiet, row("tool_call", side="b", tool="Bash", summary=f"ls ~/{name}")], name) is True
     assert name_leaked([], name) is False
+
+
+def test_name_leaked_in_file_path():
+    files = {"index.html": b"<h1>hi</h1>", "docs/FRONTEND-DESIGN-notes.md": b"plain notes"}
+    assert name_leaked([], "frontend-design", files) is True
+    assert name_leaked([], "frontend-design", {"index.html": b"<h1>hi</h1>"}) is False
+
+
+def test_name_leaked_in_file_content():
+    files = {"index.html": b"<!-- built with the Frontend-Design skill -->\n<h1>hi</h1>"}
+    assert name_leaked([], "frontend-design", files) is True
+    assert name_leaked([], "frontend-design", {"index.html": "<h1>café</h1>".encode()}) is False
+
+
+def test_name_leaked_ignores_binary_files():
+    # not valid UTF-8, so nothing the visitor reads as text
+    blob = b"\x89PNG\r\n\x1a\n\xff\xfe frontend-design \x00\xff"
+    assert name_leaked([], "frontend-design", {"logo.png": blob}) is False

@@ -24,4 +24,5 @@ class Settings(BaseSettings):
     sandbox_image: str = "ggskills-sandbox:dev"
     sandbox_network: str = "ggskills_sandbox"
     files_dir: str = "/data/files"
-    per_battle_token_cap: int = 400_000
+    # a runaway guard per side, not a budget: CLIs resend context and cache reads are metered as input
+    per_side_token_cap: int = 3_000_000

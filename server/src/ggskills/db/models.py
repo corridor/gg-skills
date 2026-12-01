@@ -166,9 +166,11 @@ class BattleFile(Base):
 
 class GatewayToken(Base):
     __tablename__ = "gateway_tokens"
+    __table_args__ = (CheckConstraint(_in("side", ("a", "b")), name="gateway_tokens_side_check"),)
 
     token_hash: Mapped[str] = mapped_column(String, primary_key=True)
     battle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("battles.id", ondelete="CASCADE"), index=True)
+    side: Mapped[str] = mapped_column(String)
     expires_at: Mapped[datetime]
     revoked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))

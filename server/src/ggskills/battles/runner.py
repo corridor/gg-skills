@@ -15,7 +15,7 @@ from ggskills.battles.files import FileStore, file_key
 from ggskills.battles.rules import Side, SideOutcome, classify_outcome, name_leaked
 from ggskills.config import Settings
 from ggskills.db.models import Battle, BattleEvent, BattleFile, Skill, SkillFile, SkillVersion
-from ggskills.gateway.tokens import Usage, battle_usage, issue_token, revoke_tokens
+from ggskills.gateway.tokens import Usage, issue_token, revoke_tokens, side_usage
 from ggskills.harness.base import Harness
 from ggskills.harness.events import Event
 from ggskills.sandbox.base import Sandbox, SandboxError, SandboxProvider, SandboxTimeout
@@ -26,6 +26,7 @@ WORKSPACE = "/workspace"
 SIDES: tuple[Side, Side] = ("a", "b")
 FIRST_TURN = 1
 STDERR_LOG_CHARS = 1000
+CLOSE_TIMEOUT_S = 30.0
 
 FailureReason = Literal["timeout", "token_cap", "crashed", "infra"]
 
@@ -107,48 +108,56 @@ async def _first_turn(battle_id: uuid.UUID, deps: RunnerDeps, sandboxes: dict[Si
         log.warning("battle %s: installing the skill failed: %s", battle_id, e)
         return _void(plan.skill_side, "infra")
 
+    # one token per side, each with its own cap, so one side's spending can't starve or blame the other
     async with deps.sessionmaker() as session:
-        token = await issue_token(
-            session, battle_id, ttl_s=settings.battle_max_s, token_cap=settings.per_battle_token_cap
-        )
+        tokens = {
+            side: await issue_token(
+                session, battle_id, side, ttl_s=settings.battle_max_s, token_cap=settings.per_side_token_cap
+            )
+            for side in SIDES
+        }
         await session.commit()
-    env = plan.harness.env(settings.gateway_internal_url, token)
 
     async with asyncio.TaskGroup() as tg:
         tasks = {
-            side: tg.create_task(_run_side(battle_id, side, sandboxes[side], plan, env, token, deps)) for side in SIDES
+            side: tg.create_task(_run_side(battle_id, side, sandboxes[side], plan, tokens[side], deps))
+            for side in SIDES
         }
     runs = {side: task.result() for side, task in tasks.items()}
 
-    async with deps.sessionmaker() as session:
-        usage = await battle_usage(session, battle_id)
-    outcomes = {side: _side_outcome(runs[side], usage) for side in SIDES}
-
     async with asyncio.TaskGroup() as tg:
-        collected = {side: tg.create_task(_collect_side(battle_id, side, sandboxes[side], deps)) for side in SIDES}
-    for side, task in collected.items():
-        if not task.result():
-            outcomes[side] = "infra_failed"
+        collecting = {side: tg.create_task(_collect_side(battle_id, side, sandboxes[side], deps)) for side in SIDES}
+    collected = {side: task.result() for side, task in collecting.items()}
 
+    # Usage is read only now: the gateway commits a request's usage when its stream ends, which can trail the CLI.
     async with deps.sessionmaker() as session:
+        usages = {side: await side_usage(session, battle_id, side) for side in SIDES}
         rows = (
             await session.scalars(
                 select(BattleEvent).where(BattleEvent.battle_id == battle_id).order_by(BattleEvent.id)
             )
         ).all()
 
+    outcomes: dict[Side, SideOutcome] = {}
+    for side in SIDES:
+        # the visitor can't fairly judge a side whose files were lost
+        outcomes[side] = "infra_failed" if collected[side] is None else _side_outcome(runs[side], usages[side])
+
     outcome = classify_outcome(outcomes["a"], outcomes["b"], plan.skill_side)
     skill_loaded = runs[plan.skill_side].skill_loaded
+    leaked = name_leaked(rows, plan.skill_name) or any(
+        name_leaked((), plan.skill_name, files) for files in collected.values() if files is not None
+    )
     return {
         "status": outcome.status,
         "result": outcome.result,
         "result_source": "auto" if outcome.status == "auto" else None,
         "counted": outcome.status == "auto" and skill_loaded,
         "skill_loaded": skill_loaded,
-        "name_leaked": name_leaked(rows, plan.skill_name),
+        "name_leaked": leaked,
         "sessions": {side: run.session_id for side, run in runs.items() if run.session_id is not None},
         "harness_versions": {side: run.version for side, run in runs.items() if run.version is not None},
-        "failure": _failure(outcomes, runs, usage, settings.per_battle_token_cap, plan.skill_side),
+        "failure": _failure(outcomes, runs, usages, settings.per_side_token_cap, plan.skill_side),
     }
 
 
@@ -177,12 +186,12 @@ async def _run_side(
     side: Side,
     sandbox: Sandbox,
     plan: _Plan,
-    env: Mapping[str, str],
     token: str,
     deps: RunnerDeps,
 ) -> _SideRun:
     skill_name = plan.skill_name if side == plan.skill_side else None
     argv = plan.harness.first_turn_argv(plan.task, skill_name, plan.model_id)
+    env = plan.harness.env(deps.settings.gateway_internal_url, token)
     run = _SideRun()
     # one session per side: the two sides run concurrently and must not share one
     async with deps.sessionmaker() as session:
@@ -232,13 +241,13 @@ async def _run_side(
 
 
 def _side_outcome(run: _SideRun, usage: Usage) -> SideOutcome:
+    """Classifies one side from its own run and its own token's usage."""
     if run.error == "sandbox":
         return "infra_failed"
-    if run.error == "timeout":
-        return "agent_failed"
-    if run.exit_code == 0 and run.done:
+    if run.error is None and run.exit_code == 0 and run.done:
         return "ok"
-    # the CLI failed; if the provider or gateway errored meanwhile, blame the infrastructure
+    # The CLI failed or timed out. If the provider or gateway errored for this side meanwhile, the provider
+    # being down is the likely cause, and that voids the battle rather than costing the side a loss.
     return "infra_failed" if usage.upstream_errors > 0 else "agent_failed"
 
 
@@ -255,12 +264,14 @@ def _failure_reason(outcome: SideOutcome, run: _SideRun, usage: Usage, token_cap
 def _failure(
     outcomes: Mapping[Side, SideOutcome],
     runs: Mapping[Side, _SideRun],
-    usage: Usage,
+    usages: Mapping[Side, Usage],
     token_cap: int,
     skill_side: Side,
 ) -> dict[str, str] | None:
     reasons = {
-        side: _failure_reason(outcomes[side], runs[side], usage, token_cap) for side in SIDES if outcomes[side] != "ok"
+        side: _failure_reason(outcomes[side], runs[side], usages[side], token_cap)
+        for side in SIDES
+        if outcomes[side] != "ok"
     }
     if not reasons:
         return None
@@ -270,13 +281,16 @@ def _failure(
     return {"side": side, "reason": reason}
 
 
-async def _collect_side(battle_id: uuid.UUID, side: Side, sandbox: Sandbox, deps: RunnerDeps) -> bool:
-    """Copies the side's workspace files to the FileStore; False when the sandbox failed."""
+async def _collect_side(
+    battle_id: uuid.UUID, side: Side, sandbox: Sandbox, deps: RunnerDeps
+) -> dict[str, bytes] | None:
+    """Copies the side's workspace files to the FileStore and returns the ones stored; None if the sandbox failed."""
     try:
         found = await sandbox.collect_files(WORKSPACE)
     except SandboxError as e:
         log.warning("battle %s side %s: collecting files failed: %s", battle_id, side, e)
-        return False
+        return None
+    stored: dict[str, bytes] = {}
     rows: list[BattleFile] = []
     for path, data in found.items():
         try:
@@ -285,12 +299,13 @@ async def _collect_side(battle_id: uuid.UUID, side: Side, sandbox: Sandbox, deps
         except (ValueError, OSError) as e:
             log.warning("battle %s side %s: skipped file %r: %s", battle_id, side, path, e)
             continue
+        stored[path] = data
         rows.append(BattleFile(battle_id=battle_id, side=side, path=path, size=len(data), storage_key=key))
     if rows:
         async with deps.sessionmaker() as session:
             session.add_all(rows)
             await session.commit()
-    return True
+    return stored
 
 
 def _void(side: Side | Literal["both"], reason: FailureReason) -> dict[str, Any]:
@@ -306,18 +321,16 @@ def _void(side: Side | Literal["both"], reason: FailureReason) -> dict[str, Any]
 async def _finish(
     battle_id: uuid.UUID, deps: RunnerDeps, sandboxes: Mapping[Side, Sandbox], fields: dict[str, Any]
 ) -> None:
-    """Revokes the token, closes the sandboxes and saves the outcome; each step runs even if another fails."""
+    """Revokes the tokens, saves the outcome, then closes the sandboxes; each step runs even if another fails.
+
+    The outcome is saved before closing so that a hung close can't leave the battle running.
+    """
     try:
         async with deps.sessionmaker() as session:
             await revoke_tokens(session, battle_id)
             await session.commit()
     except Exception:
-        log.exception("battle %s: revoking the gateway token failed", battle_id)
-
-    closed = await asyncio.gather(*(box.close() for box in sandboxes.values()), return_exceptions=True)
-    for side, result in zip(sandboxes, closed, strict=True):
-        if isinstance(result, BaseException):
-            log.error("battle %s side %s: closing the sandbox failed", battle_id, side, exc_info=result)
+        log.exception("battle %s: revoking the gateway tokens failed", battle_id)
 
     values = {**fields, "finished_at": datetime.now(UTC)}
     if values["failure"] is None:
@@ -328,3 +341,15 @@ async def _finish(
             await session.commit()
     except Exception:
         log.exception("battle %s: saving the outcome failed", battle_id)
+
+    await asyncio.gather(*(_close(battle_id, side, box) for side, box in sandboxes.items()))
+
+
+async def _close(battle_id: uuid.UUID, side: Side, box: Sandbox) -> None:
+    try:
+        async with asyncio.timeout(CLOSE_TIMEOUT_S):
+            await box.close()
+    except TimeoutError:
+        log.error("battle %s side %s: closing sandbox %s timed out after %ss", battle_id, side, box.id, CLOSE_TIMEOUT_S)
+    except Exception:
+        log.exception("battle %s side %s: closing sandbox %s failed", battle_id, side, box.id)
