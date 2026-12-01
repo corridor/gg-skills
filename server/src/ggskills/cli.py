@@ -28,6 +28,18 @@ def _sessionmaker():
     return make_sessionmaker(make_engine(Settings().database_url))
 
 
+@app.command("gateway")
+def gateway_cmd(port: Annotated[int, typer.Option("--port")] = 8081) -> None:
+    """Run the model gateway (token-checked proxy to Anthropic/OpenAI)."""
+    import uvicorn
+
+    from ggskills.gateway.app import create_gateway_app
+
+    settings = Settings()
+    sessionmaker = make_sessionmaker(make_engine(settings.database_url))
+    uvicorn.run(create_gateway_app(settings, sessionmaker), host="0.0.0.0", port=port)
+
+
 @sandbox.command("setup")
 def sandbox_setup_cmd() -> None:
     """Create the isolated sandbox docker network if it does not exist."""

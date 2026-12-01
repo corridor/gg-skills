@@ -1,0 +1,91 @@
+import hashlib
+import secrets
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ggskills.db.models import GatewayToken
+
+TOKEN_PREFIX = "ggb_"
+
+
+class TokenRejected(Exception):
+    def __init__(self, status: int, reason: str = "") -> None:
+        super().__init__(reason or str(status))
+        self.status = status
+
+
+@dataclass(frozen=True)
+class Usage:
+    input_tokens: int
+    output_tokens: int
+    upstream_errors: int
+
+
+def hash_token(plaintext: str) -> str:
+    return hashlib.sha256(plaintext.encode()).hexdigest()
+
+
+async def issue_token(session: AsyncSession, battle_id: uuid.UUID, *, ttl_s: int, token_cap: int) -> str:
+    plaintext = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    session.add(
+        GatewayToken(
+            token_hash=hash_token(plaintext),
+            battle_id=battle_id,
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl_s),
+            token_cap=token_cap,
+        )
+    )
+    await session.flush()
+    return plaintext
+
+
+async def revoke_tokens(session: AsyncSession, battle_id: uuid.UUID) -> None:
+    await session.execute(update(GatewayToken).where(GatewayToken.battle_id == battle_id).values(revoked=True))
+    await session.flush()
+
+
+async def check_token(session: AsyncSession, plaintext: str) -> GatewayToken:
+    row = await session.get(GatewayToken, hash_token(plaintext), populate_existing=True)
+    if row is None or row.revoked or row.expires_at <= datetime.now(UTC):
+        raise TokenRejected(401, "invalid token")
+    if row.input_tokens + row.output_tokens >= row.token_cap:
+        raise TokenRejected(429, "token budget exhausted")
+    return row
+
+
+async def add_usage(session: AsyncSession, token_hash: str, input_tokens: int, output_tokens: int) -> None:
+    await session.execute(
+        update(GatewayToken)
+        .where(GatewayToken.token_hash == token_hash)
+        .values(
+            input_tokens=GatewayToken.input_tokens + input_tokens,
+            output_tokens=GatewayToken.output_tokens + output_tokens,
+        )
+    )
+    await session.flush()
+
+
+async def add_upstream_error(session: AsyncSession, token_hash: str) -> None:
+    await session.execute(
+        update(GatewayToken)
+        .where(GatewayToken.token_hash == token_hash)
+        .values(upstream_errors=GatewayToken.upstream_errors + 1)
+    )
+    await session.flush()
+
+
+async def battle_usage(session: AsyncSession, battle_id: uuid.UUID) -> Usage:
+    row = (
+        await session.execute(
+            select(
+                func.coalesce(func.sum(GatewayToken.input_tokens), 0),
+                func.coalesce(func.sum(GatewayToken.output_tokens), 0),
+                func.coalesce(func.sum(GatewayToken.upstream_errors), 0),
+            ).where(GatewayToken.battle_id == battle_id)
+        )
+    ).one()
+    return Usage(int(row[0]), int(row[1]), int(row[2]))
