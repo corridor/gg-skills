@@ -1,0 +1,29 @@
+[
+  {
+    "repo": "anthropics/skills",
+    "name": "frontend-design",
+    "path": "skills/frontend-design",
+    "license": "Apache-2.0",
+    "commit": "41bbe19d1a1a7eaab5e7bb9050a417e5c6cffc8f",
+    "category": null,
+    "example_tasks": []
+  },
+  {
+    "repo": "mattpocock/skills",
+    "name": "grill-me",
+    "path": "skills/productivity/grill-me",
+    "license": "MIT",
+    "commit": "fcf0071560d32913c9d4f820e0d7ca467c881619",
+    "category": null,
+    "example_tasks": []
+  },
+  {
+    "repo": "vercel-labs/skills",
+    "name": "find-skills",
+    "path": "skills/find-skills",
+    "license": "MIT",
+    "commit": "773fb2c7bbf16781670a3520affc4abd0c6151ae",
+    "category": null,
+    "example_tasks": []
+  }
+]

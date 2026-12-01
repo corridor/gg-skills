@@ -10,11 +10,16 @@ dependencies = [
     "alembic>=1.20.1",
     "asyncpg>=0.32.0",
     "fastapi>=0.165.0",
+    "httpx>=0.29.0",
     "pydantic-settings>=2.16.3",
+    "pyyaml>=6.0.4",
     "sqlalchemy[asyncio]>=2.1.9",
     "typer>=0.29.3",
     "uvicorn[standard]>=0.55.0",
 ]
+
+[project.scripts]
+ggskills = "ggskills.cli:app"
 
 [build-system]
 requires = ["uv_build>=0.11.7,<0.12.0"]
@@ -27,6 +32,7 @@ dev = [
     "ruff>=0.17.6",
     "testcontainers[postgres]>=4.15.0",
     "ty>=0.0.115",
+    "types-pyyaml>=6.0.12.20261122",
 ]
 
 [tool.pytest.ini_options]

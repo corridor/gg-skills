@@ -1,0 +1,80 @@
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ggskills.catalog.corpus import CorpusSkill
+from ggskills.catalog.github import GitHub, front_matter
+from ggskills.catalog.licenses import effective_license, is_open
+from ggskills.catalog.runnable import flags
+from ggskills.db.models import Skill, SkillFile, SkillVersion
+
+# categorize(skill_md) -> (category, example_tasks)
+Categorize = Callable[[str], tuple[str | None, list[str]]]
+
+
+@dataclass
+class ImportReport:
+    listed_candidates: int = 0
+    excluded_license: int = 0
+    missing_repo: int = 0
+
+
+async def import_skills(
+    session: AsyncSession, gh: GitHub, corpus: list[CorpusSkill], *, categorize: Categorize | None
+) -> ImportReport:
+    report = ImportReport()
+    repo_licenses: dict[str, str | None] = {}
+    for item in corpus:
+        repo = item.source
+        folder = await gh.skill_folder_path(repo, item.name)
+        if folder is None:
+            report.missing_repo += 1
+            continue
+        try:
+            sha = await gh.latest_commit_for_path(repo, folder)
+            files = await gh.fetch_folder(repo, folder, sha)
+        except ValueError, LookupError:
+            report.missing_repo += 1
+            continue
+        if "SKILL.md" not in files:
+            report.missing_repo += 1
+            continue
+        if repo not in repo_licenses:
+            repo_licenses[repo] = await gh.repo_license(repo)
+        spdx = effective_license(files, repo_licenses[repo])
+        if spdx is None or not is_open(spdx):
+            report.excluded_license += 1
+            continue
+
+        skill_md = files["SKILL.md"].decode("utf-8", errors="replace")
+        description = str(front_matter(skill_md).get("description") or "")
+        category, example_tasks = categorize(skill_md) if categorize else (None, [])
+        skill = await session.scalar(select(Skill).where(Skill.repo == repo, Skill.name == item.name))
+        if skill is None:
+            skill = Skill(repo=repo, name=item.name)
+            session.add(skill)
+        skill.path = folder
+        skill.license = spdx
+        skill.description = description
+        skill.installs = item.installs
+        skill.flags = flags(skill_md, files)
+        if categorize:
+            skill.category = category
+            skill.example_tasks = example_tasks
+        await session.flush()
+
+        if (
+            await session.scalar(
+                select(SkillVersion.id).where(SkillVersion.skill_id == skill.id, SkillVersion.commit_sha == sha)
+            )
+            is None
+        ):
+            version = SkillVersion(skill_id=skill.id, commit_sha=sha, status="pending")
+            session.add(version)
+            await session.flush()
+            session.add_all(SkillFile(version_id=version.id, path=p, content=c) for p, c in files.items())
+        report.listed_candidates += 1
+    await session.flush()
+    return report

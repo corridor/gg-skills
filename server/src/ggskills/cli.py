@@ -1,0 +1,114 @@
+import asyncio
+import json
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from sqlalchemy import select
+
+from ggskills.catalog.corpus import read_corpus
+from ggskills.catalog.github import GitHub, get_token
+from ggskills.catalog.importer import import_skills
+from ggskills.config import Settings
+from ggskills.db.models import Skill, SkillVersion
+from ggskills.db.session import make_engine, make_sessionmaker
+
+app = typer.Typer(no_args_is_help=True)
+catalog = typer.Typer(no_args_is_help=True, help="Skill catalog commands.")
+app.add_typer(catalog, name="catalog")
+
+SEED_PATH = Path(__file__).resolve().parents[3] / "data" / "seed-skills.json"
+
+
+def _sessionmaker():
+    return make_sessionmaker(make_engine(Settings().database_url))
+
+
+@catalog.command("import")
+def import_cmd(
+    corpus: Annotated[Path, typer.Option("--corpus", help="Corpus folder containing INDEX.csv")],
+    limit: Annotated[int | None, typer.Option("--limit")] = None,
+) -> None:
+    async def run() -> None:
+        gh = GitHub(get_token())
+        try:
+            async with _sessionmaker()() as session:
+                report = await import_skills(session, gh, read_corpus(corpus, limit), categorize=None)
+                await session.commit()
+        finally:
+            await gh.aclose()
+        typer.echo(f"listed_candidates={report.listed_candidates}")
+        typer.echo(f"excluded_license={report.excluded_license}")
+        typer.echo(f"missing_repo={report.missing_repo}")
+
+    asyncio.run(run())
+
+
+@catalog.command("approve")
+def approve_cmd(ref: str, force: Annotated[bool, typer.Option("--force")] = False) -> None:
+    repo_part, _, name = ref.rpartition("/")
+
+    async def run() -> None:
+        async with _sessionmaker()() as session:
+            skill = await session.scalar(select(Skill).where(Skill.repo == repo_part, Skill.name == name))
+            if skill is None:
+                raise typer.BadParameter(f"no such skill: {ref}")
+            if skill.flags and not force:
+                raise typer.BadParameter(f"{ref} has flags {skill.flags}; use --force to approve anyway")
+            version = await session.scalar(
+                select(SkillVersion).where(SkillVersion.skill_id == skill.id).order_by(SkillVersion.created_at.desc())
+            )
+            if version is None:
+                raise typer.BadParameter(f"{ref} has no version")
+            skill.status = "listed"
+            for v in (await session.scalars(select(SkillVersion).where(SkillVersion.skill_id == skill.id))).all():
+                if v.status == "live" and v.id != version.id:
+                    v.status = "retired"
+            version.status = "live"
+            await session.commit()
+        typer.echo(f"approved {ref}")
+
+    asyncio.run(run())
+
+
+@catalog.command("list")
+def list_cmd(status: Annotated[str | None, typer.Option("--status")] = None) -> None:
+    async def run() -> None:
+        async with _sessionmaker()() as session:
+            query = select(Skill).order_by(Skill.installs.desc())
+            if status:
+                query = query.where(Skill.status == status)
+            for s in (await session.scalars(query)).all():
+                typer.echo(f"{s.status}\t{s.repo}/{s.name}\t{s.license}\t{s.installs}\t{','.join(s.flags)}")
+
+    asyncio.run(run())
+
+
+@catalog.command("export-seed")
+def export_seed_cmd(out: Annotated[Path, typer.Option("--out")] = SEED_PATH) -> None:
+    async def run() -> None:
+        async with _sessionmaker()() as session:
+            rows = (
+                await session.scalars(select(Skill).where(Skill.status == "listed").order_by(Skill.repo, Skill.name))
+            ).all()
+            data = []
+            for s in rows:
+                live = await session.scalar(
+                    select(SkillVersion.commit_sha).where(SkillVersion.skill_id == s.id, SkillVersion.status == "live")
+                )
+                data.append(
+                    {
+                        "repo": s.repo,
+                        "name": s.name,
+                        "path": s.path,
+                        "license": s.license,
+                        "commit": live,
+                        "category": s.category,
+                        "example_tasks": s.example_tasks,
+                    }
+                )
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(data, indent=2) + "\n")
+        typer.echo(f"wrote {len(data)} skills to {out}")
+
+    asyncio.run(run())
