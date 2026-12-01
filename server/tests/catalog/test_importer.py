@@ -109,3 +109,42 @@ async def test_categorize_only_for_new_skills(db_session):
     assert calls == ["demo"]
     skill = (await db_session.scalars(select(Skill))).one()
     assert (skill.category, skill.example_tasks) == ("Frontend", tasks)
+
+
+TASKS3 = ["Build a landing page for a coffee shop", "Create a responsive pricing table", "Make a dark mode toggle now"]
+
+
+async def test_categorize_exception_isolated(db_session):
+    async def boom(name: str, description: str):
+        raise RuntimeError("nope")
+
+    corpus = [CorpusSkill("o/r", "demo", 10, "x")]
+    report = await import_skills(db_session, ConfigurableGitHub("MIT"), corpus, categorize=boom)  # ty: ignore[invalid-argument-type]
+    assert report.listed_candidates == 1
+    skill = (await db_session.scalars(select(Skill))).one()
+    assert (skill.category, skill.example_tasks) == (None, [])
+
+
+async def test_backfill_categories(db_session):
+    from ggskills.catalog.categorize import SkillMeta
+    from ggskills.catalog.importer import backfill_categories
+
+    files = {"SKILL.md": b"---\nname: demo\ndescription: Makes pretty UIs\n---\nhi"}
+    await import_skills(
+        db_session,
+        ConfigurableGitHub("MIT", files),  # ty: ignore[invalid-argument-type]
+        [CorpusSkill("o/r", "demo", 10, "x")],
+        categorize=None,
+    )
+    seen: list[tuple[str, str]] = []
+
+    async def fake(name: str, description: str):
+        seen.append((name, description))
+        return SkillMeta(category="Design", example_tasks=TASKS3)
+
+    assert await backfill_categories(db_session, fake) == 1
+    assert seen == [("demo", "Makes pretty UIs")]
+    skill = (await db_session.scalars(select(Skill))).one()
+    assert (skill.category, skill.example_tasks) == ("Design", TASKS3)
+    assert await backfill_categories(db_session, fake) == 0  # already categorised
+    assert await backfill_categories(db_session, fake, all_skills=True) == 1

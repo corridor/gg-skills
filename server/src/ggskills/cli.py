@@ -10,7 +10,7 @@ from sqlalchemy import select
 from ggskills.catalog.categorize import categorize
 from ggskills.catalog.corpus import read_corpus
 from ggskills.catalog.github import GitHub, get_token
-from ggskills.catalog.importer import import_skills
+from ggskills.catalog.importer import backfill_categories, import_skills
 from ggskills.config import Settings
 from ggskills.db.models import Skill, SkillVersion
 from ggskills.db.session import make_engine, make_sessionmaker
@@ -51,6 +51,24 @@ def import_cmd(
         typer.echo(f"listed_candidates={report.listed_candidates}")
         typer.echo(f"excluded_license={report.excluded_license}")
         typer.echo(f"missing_repo={report.missing_repo}")
+
+    asyncio.run(run())
+
+
+@catalog.command("categorize")
+def categorize_cmd(all_skills: Annotated[bool, typer.Option("--all", help="Redo every skill")] = False) -> None:
+    api_key = Settings().anthropic_api_key
+    if not api_key:
+        raise typer.BadParameter("GGSKILLS_ANTHROPIC_API_KEY is not set; cannot categorise skills")
+    client = anthropic.AsyncAnthropic(api_key=api_key)
+
+    async def run() -> None:
+        async def tag(name: str, description: str):
+            return await categorize(client, name, description)
+
+        async with _sessionmaker()() as session:
+            updated = await backfill_categories(session, tag, all_skills=all_skills)
+        typer.echo(f"categorised={updated}")
 
     asyncio.run(run())
 

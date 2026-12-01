@@ -64,3 +64,11 @@ def test_skillmeta_task_length_and_category():
     with pytest.raises(ValidationError):
         SkillMeta(category="Nope", example_tasks=TASKS)
     assert "Other" in CATEGORIES
+
+
+async def test_categorize_invalid_model_output_returns_none():
+    try:
+        SkillMeta(category="Frontend", example_tasks=TASKS[:2])
+    except ValidationError as exc:
+        err = exc
+    assert await categorize(FakeClient(error=err), "demo", "x") is None  # ty: ignore[invalid-argument-type]

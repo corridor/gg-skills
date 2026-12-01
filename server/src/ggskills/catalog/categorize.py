@@ -2,7 +2,7 @@ import logging
 from typing import Literal
 
 import anthropic
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ValidationError, field_validator
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,8 @@ async def categorize(client: anthropic.AsyncAnthropic, name: str, description: s
             messages=[{"role": "user", "content": prompt}],
             output_format=SkillMeta,
         )
-    except anthropic.APIError as exc:
+    except (anthropic.APIError, ValidationError, ValueError) as exc:
+        # ValidationError (a ValueError) covers model output that breaks the SkillMeta constraints
         logger.warning("categorize failed for %s: %s", name, type(exc).__name__)
         return None
     if response.stop_reason == "refusal" or response.parsed_output is None:

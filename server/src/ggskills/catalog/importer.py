@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -14,6 +15,17 @@ from ggskills.db.models import Skill, SkillFile, SkillVersion
 
 # categorize(name, description) -> SkillMeta | None; called only for newly created skills
 Categorize = Callable[[str, str], Awaitable[SkillMeta | None]]
+
+
+logger = logging.getLogger(__name__)
+
+
+async def _safe_categorize(categorize: Categorize, name: str, description: str) -> SkillMeta | None:
+    try:
+        return await categorize(name, description)
+    except Exception as exc:  # one bad call must not abort a long import
+        logger.warning("categorize failed for %s: %s", name, type(exc).__name__)
+        return None
 
 
 @dataclass
@@ -57,7 +69,7 @@ async def import_skills(
             skill = Skill(repo=repo, name=item.name)
             session.add(skill)
             if categorize:
-                meta = await categorize(item.name, description)
+                meta = await _safe_categorize(categorize, item.name, description)
                 if meta:
                     skill.category = meta.category
                     skill.example_tasks = meta.example_tasks
@@ -82,3 +94,29 @@ async def import_skills(
         await session.commit()  # keep progress if a later skill fails
     await session.flush()
     return report
+
+
+async def backfill_categories(session: AsyncSession, categorize: Categorize, *, all_skills: bool = False) -> int:
+    """Fill category/example_tasks for skills lacking a category (or every skill). Returns skills updated."""
+    query = select(Skill).order_by(Skill.repo, Skill.name)
+    if not all_skills:
+        query = query.where(Skill.category.is_(None))
+    updated = 0
+    for skill in (await session.scalars(query)).all():
+        description = skill.description
+        newest = await session.scalar(
+            select(SkillVersion).where(SkillVersion.skill_id == skill.id).order_by(SkillVersion.created_at.desc())
+        )
+        if newest is not None:
+            md = await session.scalar(
+                select(SkillFile.content).where(SkillFile.version_id == newest.id, SkillFile.path == "SKILL.md")
+            )
+            if md is not None:
+                description = str(front_matter(md.decode("utf-8", errors="replace")).get("description") or description)
+        meta = await _safe_categorize(categorize, skill.name, description)
+        if meta:
+            skill.category = meta.category
+            skill.example_tasks = meta.example_tasks
+            updated += 1
+        await session.commit()
+    return updated
