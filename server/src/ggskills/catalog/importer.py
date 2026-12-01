@@ -1,18 +1,19 @@
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ggskills.catalog.categorize import SkillMeta
 from ggskills.catalog.corpus import CorpusSkill
 from ggskills.catalog.github import GitHub, front_matter
 from ggskills.catalog.licenses import effective_license, is_open
 from ggskills.catalog.runnable import flags
 from ggskills.db.models import Skill, SkillFile, SkillVersion
 
-# categorize(skill_md) -> (category, example_tasks)
-Categorize = Callable[[str], tuple[str | None, list[str]]]
+# categorize(name, description) -> SkillMeta | None; called only for newly created skills
+Categorize = Callable[[str, str], Awaitable[SkillMeta | None]]
 
 
 @dataclass
@@ -51,19 +52,20 @@ async def import_skills(
 
         skill_md = files["SKILL.md"].decode("utf-8", errors="replace")
         description = str(front_matter(skill_md).get("description") or "")
-        category, example_tasks = categorize(skill_md) if categorize else (None, [])
         skill = await session.scalar(select(Skill).where(Skill.repo == repo, Skill.name == item.name))
         if skill is None:
             skill = Skill(repo=repo, name=item.name)
             session.add(skill)
+            if categorize:
+                meta = await categorize(item.name, description)
+                if meta:
+                    skill.category = meta.category
+                    skill.example_tasks = meta.example_tasks
         skill.path = folder
         skill.license = spdx
         skill.description = description
         skill.installs = item.installs
         skill.flags = flags(skill_md, files)
-        if categorize:
-            skill.category = category
-            skill.example_tasks = example_tasks
         await session.flush()
 
         if (

@@ -87,3 +87,25 @@ async def test_http_error_isolated_per_skill(db_session):
     gh = ConfigurableGitHub("MIT", fail_repos={"bad/repo"})
     report = await import_skills(db_session, gh, corpus, categorize=None)  # ty: ignore[invalid-argument-type]
     assert (report.listed_candidates, report.missing_repo) == (1, 1)
+
+
+async def test_categorize_only_for_new_skills(db_session):
+    from ggskills.catalog.categorize import SkillMeta
+
+    calls: list[str] = []
+    tasks = [
+        "Build a landing page for a coffee shop",
+        "Create a responsive pricing table",
+        "Make a dark mode toggle now",
+    ]
+
+    async def fake(name: str, description: str):
+        calls.append(name)
+        return SkillMeta(category="Frontend", example_tasks=tasks)
+
+    corpus = [CorpusSkill("o/r", "demo", 10, "x")]
+    for _ in range(2):
+        await import_skills(db_session, ConfigurableGitHub("MIT"), corpus, categorize=fake)  # ty: ignore[invalid-argument-type]
+    assert calls == ["demo"]
+    skill = (await db_session.scalars(select(Skill))).one()
+    assert (skill.category, skill.example_tasks) == ("Frontend", tasks)

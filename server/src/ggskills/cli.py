@@ -3,9 +3,11 @@ import json
 from pathlib import Path
 from typing import Annotated
 
+import anthropic
 import typer
 from sqlalchemy import select
 
+from ggskills.catalog.categorize import categorize
 from ggskills.catalog.corpus import read_corpus
 from ggskills.catalog.github import GitHub, get_token
 from ggskills.catalog.importer import import_skills
@@ -31,9 +33,18 @@ def import_cmd(
 ) -> None:
     async def run() -> None:
         gh = GitHub(get_token())
+        api_key = Settings().anthropic_api_key
+        client = anthropic.AsyncAnthropic(api_key=api_key) if api_key else None
+
+        async def tag(name: str, description: str):
+            assert client is not None
+            return await categorize(client, name, description)
+
         try:
             async with _sessionmaker()() as session:
-                report = await import_skills(session, gh, read_corpus(corpus, limit), categorize=None)
+                report = await import_skills(
+                    session, gh, read_corpus(corpus, limit), categorize=tag if client else None
+                )
                 await session.commit()
         finally:
             await gh.aclose()
