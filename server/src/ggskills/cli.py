@@ -18,12 +18,23 @@ from ggskills.db.session import make_engine, make_sessionmaker
 app = typer.Typer(no_args_is_help=True)
 catalog = typer.Typer(no_args_is_help=True, help="Skill catalog commands.")
 app.add_typer(catalog, name="catalog")
+sandbox = typer.Typer(no_args_is_help=True, help="Sandbox commands.")
+app.add_typer(sandbox, name="sandbox")
 
 SEED_PATH = Path(__file__).resolve().parents[3] / "data" / "seed-skills.json"
 
 
 def _sessionmaker():
     return make_sessionmaker(make_engine(Settings().database_url))
+
+
+@sandbox.command("setup")
+def sandbox_setup_cmd() -> None:
+    """Create the isolated sandbox docker network if it does not exist."""
+    from ggskills.sandbox.network import DEFAULT_NETWORK, ensure_sandbox_network
+
+    created = ensure_sandbox_network()
+    typer.echo(f"{DEFAULT_NETWORK}: {'created' if created else 'already exists'}")
 
 
 @catalog.command("import")

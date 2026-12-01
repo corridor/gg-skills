@@ -12,8 +12,9 @@ services:
 
 networks:
   sandbox:
+    # Created by `ggskills sandbox setup` (internal, no host gateway IP).
+    external: true
     name: ggskills_sandbox
-    internal: true
 
 volumes:
   pgdata:

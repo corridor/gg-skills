@@ -2,6 +2,7 @@ import asyncio
 import io
 import posixpath
 import tarfile
+import time
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
 
@@ -10,6 +11,49 @@ from ggskills.sandbox.base import SandboxError, SandboxTimeout
 AGENT_UID = 1001
 AGENT_GID = 1001
 _READ_LIMIT = 16 * 1024 * 1024
+STDERR_TAIL_BYTES = 64 * 1024
+
+_COLLECT_SCRIPT = r"""
+import os, stat, sys, tarfile
+root, max_files, max_file, max_total = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+SKIP = {"node_modules", ".git", "__pycache__", ".venv"}
+found = []
+for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+    dirnames[:] = sorted(d for d in dirnames if d not in SKIP)
+    for name in filenames:
+        full = os.path.join(dirpath, name)
+        try:
+            st = os.lstat(full)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_size <= max_file:
+            rel = os.path.relpath(full, root)
+            found.append((rel.count(os.sep), rel, st.st_size))
+found.sort()
+total = 0
+count = 0
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
+    for _, rel, size in found:
+        if count >= max_files or total + size > max_total:
+            break
+        try:
+            fd = os.open(os.path.join(root, rel), os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                continue
+            data = f.read(max_file + 1)
+        if len(data) > max_file or total + len(data) > max_total:
+            continue
+        info = tarfile.TarInfo(rel)
+        info.size = len(data)
+        info.mode = 0o644
+        import io
+        tar.addfile(info, io.BytesIO(data))
+        total += len(data)
+        count += 1
+"""
 
 
 async def _docker(*args: str, stdin: bytes | None = None) -> tuple[int, bytes, bytes]:
@@ -25,6 +69,14 @@ async def _docker(*args: str, stdin: bytes | None = None) -> tuple[int, bytes, b
         raise SandboxError(f"docker CLI unavailable: {e}") from e
     out, err = await proc.communicate(stdin)
     return proc.returncode if proc.returncode is not None else -1, out, err
+
+
+async def _drain_tail(stream: asyncio.StreamReader, limit: int = STDERR_TAIL_BYTES) -> bytes:
+    """Read a stream to EOF, keeping only the last `limit` bytes."""
+    tail = b""
+    while chunk := await stream.read(65536):
+        tail = (tail + chunk)[-limit:]
+    return tail
 
 
 def _kill_quietly(proc: asyncio.subprocess.Process) -> None:
@@ -57,28 +109,14 @@ class DockerSandbox:
         for path in files:
             _check_abs(path)
         buf = io.BytesIO()
-        dirs: set[str] = set()
+        now = int(time.time())
         with tarfile.open(fileobj=buf, mode="w") as tar:
-
-            def own(info: tarfile.TarInfo) -> tarfile.TarInfo:
-                info.uid, info.gid, info.uname, info.gname = AGENT_UID, AGENT_GID, "agent", "agent"
-                return info
-
+            # Only file entries: GNU tar creates missing parents owned by the extracting user and leaves
+            # existing ones (e.g. root-owned /home) alone, so no explicit directory entries.
             for path, data in files.items():
-                norm = posixpath.normpath(path)
-                parents = []
-                parent = posixpath.dirname(norm)
-                while parent not in ("/", ""):
-                    parents.append(parent)
-                    parent = posixpath.dirname(parent)
-                for d in reversed(parents):
-                    if d not in dirs:
-                        dirs.add(d)
-                        info = own(tarfile.TarInfo(d.lstrip("/")))
-                        info.type, info.mode = tarfile.DIRTYPE, 0o755
-                        tar.addfile(info)
-                info = own(tarfile.TarInfo(norm.lstrip("/")))
-                info.size, info.mode = len(data), 0o644
+                info = tarfile.TarInfo(posixpath.normpath(path).lstrip("/"))
+                info.uid, info.gid, info.uname, info.gname = AGENT_UID, AGENT_GID, "agent", "agent"
+                info.size, info.mode, info.mtime = len(data), 0o644, now
                 tar.addfile(info, io.BytesIO(data))
         await self._ensure_running()
         code, _, err = await _docker(
@@ -104,7 +142,7 @@ class DockerSandbox:
         assert proc.stdout is not None and proc.stderr is not None
         self.last_exit_code = None
         self.last_stderr = ""
-        stderr_task = asyncio.create_task(proc.stderr.read())
+        stderr_task = asyncio.create_task(_drain_tail(proc.stderr))
         deadline = asyncio.get_running_loop().time() + timeout_s
         try:
             while True:
@@ -150,11 +188,27 @@ class DockerSandbox:
     ) -> dict[str, bytes]:
         _check_abs(root)
         await self._ensure_running()
-        # Stream a tar of regular files only (find -type f never follows symlinks, and -P keeps tar from doing so).
-        script = (
-            f'cd "$1" && find . -type f -size -{max_file_bytes + 1}c -print0 | tar -c --null -T - --no-recursion -f -'
-        )
-        code, out, err = await _docker("exec", "--user", "agent", self.id, "sh", "-c", script, "sh", root)
+        # The caps are enforced in the container; the host only reads a bounded stream.
+        budget = max_total_bytes + max_files * 2048 + 65536
+        proc = await asyncio.create_subprocess_exec(
+            "docker", "exec", "--user", "agent", self.id, "python3", "-c", _COLLECT_SCRIPT, root,
+            str(max_files), str(max_file_bytes), str(max_total_bytes),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )  # fmt: skip
+        assert proc.stdout is not None and proc.stderr is not None
+        stderr_task = asyncio.create_task(_drain_tail(proc.stderr))
+        chunks: list[bytes] = []
+        size = 0
+        while chunk := await proc.stdout.read(65536):
+            size += len(chunk)
+            if size > budget:
+                _kill_quietly(proc)
+                await proc.wait()
+                raise SandboxError("collect_files output exceeded its budget")
+            chunks.append(chunk)
+        code = await proc.wait()
+        err = await stderr_task
+        out = b"".join(chunks)
         if code != 0 and not out:
             raise SandboxError(f"collecting files failed: {err.decode(errors='replace').strip()}")
         result: dict[str, bytes] = {}
