@@ -158,3 +158,86 @@ async def test_connection_error_counts_error(db_session):
         r = await c.post("/anthropic/v1/messages", headers={"x-api-key": token}, json={})
     assert r.status_code == 502
     assert (await battle_usage(db_session, battle_id)).upstream_errors == 1
+
+
+async def test_disallowed_routes_404_without_upstream(db_session):
+    calls = []
+    battle_id = await make_battle(db_session)
+    token = await issue_token(db_session, battle_id, ttl_s=60, token_cap=1000)
+    async with client_for(db_session, lambda r: calls.append(r) or httpx.Response(200)) as c:
+        auth = {"authorization": f"Bearer {token}"}
+        assert (await c.get("/openai/v1/files", headers=auth)).status_code == 404
+        assert (await c.post("/openai/v1/chat/completions", headers=auth, json={})).status_code == 404
+        assert (await c.get("/openai/v1/responses/abc", headers=auth)).status_code == 404
+        assert (await c.delete("/openai/v1/models/x", headers=auth)).status_code == 404
+        assert (
+            await c.post("/anthropic/v1/messages/batches", headers={"x-api-key": token}, json={})
+        ).status_code == 404
+    assert calls == []
+
+
+async def test_query_kept_and_org_headers_dropped(db_session):
+    seen = []
+    battle_id = await make_battle(db_session)
+    token = await issue_token(db_session, battle_id, ttl_s=60, token_cap=1000)
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, stream=httpx.ByteStream(b"{}"))
+
+    async with client_for(db_session, handler) as c:
+        h = {"authorization": f"Bearer {token}", "OpenAI-Organization": "org-x", "openai-project": "p"}
+        assert (await c.get("/openai/v1/models/gpt-5?x=1", headers=h)).status_code == 200
+        assert (
+            await c.post("/anthropic/v1/messages?beta=true", headers={"x-api-key": token, "anthropic-beta": "b"})
+        ).status_code == 200
+    o, a = seen
+    assert o.url.query == b"x=1"
+    assert "openai-organization" not in o.headers and "openai-project" not in o.headers
+    assert a.url.query == b"beta=true" and a.headers["anthropic-beta"] == "b"
+
+
+async def test_usage_recorded_after_client_disconnect(db_session):
+    battle_id = await make_battle(db_session)
+    token = await issue_token(db_session, battle_id, ttl_s=60, token_cap=1000)
+    first = b'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":10}}}\n\n'
+
+    class Hang(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield first
+            await asyncio.sleep(30)
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Hang())
+
+    app = create_gateway_app(SETTINGS, shared_sessionmaker(db_session), transport=httpx.MockTransport(handler))
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/anthropic/v1/messages",
+        "raw_path": b"/anthropic/v1/messages",
+        "query_string": b"",
+        "headers": [(b"x-api-key", token.encode())],
+        "client": ("t", 1),
+        "server": ("gw", 80),
+        "root_path": "",
+    }
+    state = {"sent": False}
+
+    async def receive():
+        if not state["sent"]:
+            state["sent"] = True
+            return {"type": "http.request", "body": b"{}", "more_body": False}
+        await asyncio.sleep(0.2)
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        pass
+
+    async with app.router.lifespan_context(app):
+        await asyncio.wait_for(app(scope, receive, send), 5)
+    usage = await battle_usage(db_session, battle_id)
+    assert usage.input_tokens == 10

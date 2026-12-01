@@ -1,7 +1,9 @@
 import logging
+import re
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
+import anyio
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -18,6 +20,22 @@ UPSTREAMS = {"anthropic": "https://api.anthropic.com", "openai": "https://api.op
 # Request headers never forwarded: host/length are recomputed; the battle credential is replaced.
 DROP_REQUEST = {"host", "content-length", "x-api-key", "authorization", "accept-encoding", "connection"}
 DROP_RESPONSE = {"content-length", "transfer-encoding", "connection", "content-encoding"}
+# R18: only these (method, path) pairs are proxied with the real key; everything else is a 404.
+ALLOWED_ROUTES: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
+    "anthropic": (
+        ("POST", re.compile(r"v1/messages")),
+        ("POST", re.compile(r"v1/messages/count_tokens")),
+        ("GET", re.compile(r"v1/models")),
+        ("GET", re.compile(r"v1/models/[^/]+")),
+    ),
+    "openai": (
+        ("POST", re.compile(r"v1/responses")),
+        ("GET", re.compile(r"v1/models")),
+        ("GET", re.compile(r"v1/models/[^/]+")),
+    ),
+}
+# Could redirect the real key's spend to another account.
+DROP_REQUEST |= {"openai-organization", "openai-project"}
 MAX_JSON_BODY = 16 * 1024 * 1024
 
 
@@ -66,7 +84,9 @@ def create_gateway_app(
 
     @app.api_route("/{provider}/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"])
     async def proxy(provider: str, path: str, request: Request) -> Response:
-        if provider not in UPSTREAMS:
+        if provider not in UPSTREAMS or not any(
+            request.method == m and rx.fullmatch(path) for m, rx in ALLOWED_ROUTES[provider]
+        ):
             return JSONResponse({"error": "not found"}, status_code=404)
         plaintext = extract_token(provider, request.headers)
         try:
@@ -114,10 +134,12 @@ def create_gateway_app(
             except httpx.HTTPError:
                 failed = True
             finally:
-                await upstream.aclose()
-                if not is_sse and json_buf:
-                    meter.feed_json(bytes(json_buf))
-                await record(token_hash, (meter.input_tokens, meter.output_tokens), failed)
+                # A client disconnect cancels this task; shield so billed usage is still written.
+                with anyio.CancelScope(shield=True):
+                    await upstream.aclose()
+                    if not is_sse and json_buf:
+                        meter.feed_json(bytes(json_buf))
+                    await record(token_hash, (meter.input_tokens, meter.output_tokens), failed)
 
         out_headers = {k: v for k, v in upstream.headers.items() if k.lower() not in DROP_RESPONSE}
         return StreamingResponse(body_iter(), status_code=upstream.status_code, headers=out_headers)
