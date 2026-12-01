@@ -1,0 +1,178 @@
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+def _in(column: str, values: tuple[str, ...]) -> str:
+    return f"{column} IN ({', '.join(repr(v) for v in values)})"
+
+
+class Base(DeclarativeBase):
+    type_annotation_map = {
+        datetime: DateTime(timezone=True),
+        dict[str, Any]: JSONB,
+        list[str]: JSONB,
+    }
+
+
+def _uuid_pk() -> Mapped[uuid.UUID]:
+    return mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+
+
+def _created_at() -> Mapped[datetime]:
+    return mapped_column(server_default=func.now())
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    github_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    login: Mapped[str] = mapped_column(String)
+    github_created_at: Mapped[datetime]
+    is_admin: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    consented_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = _created_at()
+
+
+class Skill(Base):
+    __tablename__ = "skills"
+    __table_args__ = (
+        UniqueConstraint("repo", "name"),
+        CheckConstraint(_in("status", ("candidate", "listed", "rejected")), name="skills_status_check"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    repo: Mapped[str] = mapped_column(String)
+    name: Mapped[str] = mapped_column(String)
+    path: Mapped[str] = mapped_column(String)
+    license: Mapped[str] = mapped_column(String)
+    description: Mapped[str] = mapped_column(Text)
+    category: Mapped[str | None] = mapped_column(String)
+    example_tasks: Mapped[list[str]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    installs: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    status: Mapped[str] = mapped_column(String, default="candidate", server_default="candidate")
+    flags: Mapped[list[str]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    created_at: Mapped[datetime] = _created_at()
+
+
+class SkillVersion(Base):
+    __tablename__ = "skill_versions"
+    __table_args__ = (
+        UniqueConstraint("skill_id", "commit_sha"),
+        CheckConstraint(_in("status", ("pending", "live", "retired")), name="skill_versions_status_check"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    skill_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("skills.id", ondelete="CASCADE"))
+    commit_sha: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String, default="pending", server_default="pending")
+    created_at: Mapped[datetime] = _created_at()
+
+
+class SkillFile(Base):
+    __tablename__ = "skill_files"
+
+    version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("skill_versions.id", ondelete="CASCADE"), primary_key=True)
+    path: Mapped[str] = mapped_column(String, primary_key=True)
+    content: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class Battle(Base):
+    __tablename__ = "battles"
+    __table_args__ = (
+        CheckConstraint(_in("skill_side", ("a", "b")), name="battles_skill_side_check"),
+        CheckConstraint(
+            _in("status", ("queued", "running", "ready", "voted", "void", "auto")), name="battles_status_check"
+        ),
+        CheckConstraint("vote IS NULL OR " + _in("vote", ("a", "b", "tie", "bad")), name="battles_vote_check"),
+        CheckConstraint(
+            "result IS NULL OR " + _in("result", ("skill", "baseline", "tie", "bad")), name="battles_result_check"
+        ),
+        CheckConstraint(
+            "result_source IS NULL OR " + _in("result_source", ("vote", "auto")), name="battles_result_source_check"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    skill_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("skill_versions.id"))
+    harness: Mapped[str] = mapped_column(String)
+    model: Mapped[str] = mapped_column(String)
+    model_id: Mapped[str] = mapped_column(String)
+    task: Mapped[str] = mapped_column(Text)
+    skill_side: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String, default="queued", server_default="queued")
+    turn: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
+    last_activity_at: Mapped[datetime | None]
+    vote: Mapped[str | None] = mapped_column(String)
+    result: Mapped[str | None] = mapped_column(String)
+    result_source: Mapped[str | None] = mapped_column(String)
+    counted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    skill_loaded: Mapped[bool | None]
+    name_leaked: Mapped[bool | None]
+    failure: Mapped[dict[str, Any] | None]
+    sessions: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    harness_versions: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    created_at: Mapped[datetime] = _created_at()
+
+
+class BattleEvent(Base):
+    __tablename__ = "battle_events"
+    __table_args__ = (Index("ix_battle_events_battle_id_id", "battle_id", "id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    battle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("battles.id", ondelete="CASCADE"))
+    side: Mapped[str] = mapped_column(String)
+    turn: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String)
+    payload: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    hidden_before_vote: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    created_at: Mapped[datetime] = _created_at()
+
+
+class BattleFile(Base):
+    __tablename__ = "battle_files"
+
+    battle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("battles.id", ondelete="CASCADE"), primary_key=True)
+    side: Mapped[str] = mapped_column(String, primary_key=True)
+    path: Mapped[str] = mapped_column(String, primary_key=True)
+    size: Mapped[int] = mapped_column(BigInteger)
+    storage_key: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class GatewayToken(Base):
+    __tablename__ = "gateway_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String, primary_key=True)
+    battle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("battles.id", ondelete="CASCADE"), index=True)
+    expires_at: Mapped[datetime]
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+    output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+    upstream_errors: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    token_cap: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = _created_at()

@@ -1,0 +1,51 @@
+[project]
+name = "ggskills"
+version = "0.1.0"
+description = "Blind skill-vs-baseline battles for coding agents"
+authors = [
+    { name = "Anubhav Banerjee", email = "76914348+Anubhav-2003@users.noreply.github.com" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
+    "fastapi>=0.165.0",
+    "pydantic-settings>=2.16.3",
+    "sqlalchemy[asyncio]>=2.1.9",
+    "typer>=0.29.3",
+    "uvicorn[standard]>=0.55.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.6",
+    "testcontainers[postgres]>=4.15.0",
+    "ty>=0.0.115",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+markers = ["docker: test needs a reachable Docker daemon"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+extend-exclude = ["src/ggskills/db/migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ty.environment]
+python-version = "3.14"
+
+[tool.ruff.lint.isort]
+known-first-party = ["ggskills"]
