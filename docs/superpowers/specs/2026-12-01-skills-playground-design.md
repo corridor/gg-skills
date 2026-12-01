@@ -48,7 +48,9 @@ ranked by how often they beat no skill.
 - Skills that need MCP servers, their own accounts or API keys, or files we can't provide.
 - Selling, hosting or installing skills for users.
 - Harnesses other than Claude Code and Codex (later, through the same harness interface).
-- Paid tiers, bring-your-own-key.
+- Paid tiers; visitors pasting their own API keys.
+- Visitors' Claude logins: Anthropic doesn't allow other sites to use them without written
+  approval (see "Who pays for model usage").
 - Uploading files as part of a task.
 
 ## Anti-goals (failure even if it technically works)
@@ -256,6 +258,33 @@ visitor's past battles, account). Corridor's DM Sans font and blue; light and da
   S3-compatible storage with the battle. HTML previews in a sandboxed iframe; images,
   Markdown and code render inline; anything else is a download.
 
+### Who pays for model usage (decided by the product owner)
+
+The site is built around API keys, plus Sign in with ChatGPT for Codex.
+
+- **Claude Code battles always use Corridor's Anthropic API key.** Anthropic's terms don't
+  let third-party sites offer Claude.ai login or route requests through visitors'
+  Pro/Max/Ultra credentials without its approval.
+- **Codex battles use Corridor's OpenAI API key by default.** A visitor may instead **sign in
+  with ChatGPT** (OpenAI's Sign in with ChatGPT). Their Codex battles then run on their own
+  ChatGPT plan's usage. Corridor's own ChatGPT subscription is never used to serve visitors.
+- **Sign in with ChatGPT is switched off until OpenAI approves Corridor.** OpenAI offers it to
+  hosted apps only after approval (interest form), and issues a client ID then. The code
+  ships behind a setting (`siwc_enabled`) and is tested against a fake OAuth server.
+- **The visitor's ChatGPT token never enters a sandbox.** It is stored encrypted at rest. For
+  a ChatGPT-billed battle the gateway sends the sandbox's requests to OpenAI's Responses API
+  with `Authorization: Bearer <visitor's access token>`, and forces `store: false` and
+  `stream: true` as OpenAI's docs require. Tokens are refreshed before a battle starts, and
+  the visitor can disconnect at any time, which deletes the stored tokens.
+- **Each battle records who paid:** `billing` is `corridor` or `chatgpt`. The daily spend
+  ceiling counts only Corridor-billed usage. A ChatGPT-billed battle still counts toward
+  the visitor's daily battle cap, because sandboxes cost Corridor money.
+- **If the visitor's ChatGPT plan hits its usage limit mid-battle,** the battle is void (the
+  infrastructure-failure rule), and the visitor sees "Your ChatGPT plan's usage limit was
+  reached." It is never counted as a loss for either side.
+- Both sides of a ChatGPT-billed battle use the same visitor token, so the only difference
+  between the sides is still the skill.
+
 ### Limits (v1 defaults, all configurable)
 
 - 10 minutes per side per turn; up to 5 turns per battle.
@@ -320,6 +349,7 @@ GitHub stars on this repo. No targets are set yet.
 ## Later
 
 - Skill vs. rival skill battles, Bradley-Terry ratings.
+- Claude subscription logins for visitors, only if Anthropic gives written approval.
 - Public skill submission by authors.
 - More harnesses: OpenCode, Gemini CLI, Cursor CLI.
 - Pre-recorded battles to seed votes.

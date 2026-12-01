@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A self-hostable skills playground running locally with `docker compose up`. A signed-in visitor picks a skill, a harness (Claude Code or Codex) and a model, types a task, and watches two blind answers stream side by side: the same CLI with the skill and without it. They vote, the battle reveals which side had the skill, and votes feed a leaderboard of win rate against no skill.
+**Goal:** A self-hostable skills playground running locally with `docker compose up`. A signed-in visitor picks a skill, a harness (Claude Code or Codex) and a model, types a task, and watches two blind answers stream side by side: the same CLI with the skill and without it. They vote, the battle reveals which side had the skill, and votes feed a leaderboard of win rate against no skill. Battles run on Corridor's API keys. A visitor can sign in with ChatGPT to run Codex battles on their own plan; this is off until OpenAI approves Corridor.
 
 **Architecture:**
 - **api:** FastAPI app for pages' data, auth and SSE.
@@ -63,6 +63,13 @@ This plan stores every field those features need.
   - Nothing secret goes inside a sandbox. Sandboxes get a per-battle gateway token that works only for that battle and only until it ends.
   - Only skills with an open-source licence (MIT, Apache-2.0, ISC, BSD-2/3-Clause, CC0-1.0, MPL-2.0, Unlicense) are listed. A licence file in the skill's own folder overrides the repo's licence. A skill whose licence can't be determined is excluded.
   - Before their first battle, the visitor agrees that tasks and answers are published after the vote and is told not to paste secrets.
+- **Who pays:**
+  - Claude Code battles always use Corridor's Anthropic API key.
+  - Codex battles use Corridor's OpenAI API key unless the visitor chose to use their own ChatGPT plan (Sign in with ChatGPT, Task 17).
+  - Sign in with ChatGPT is off unless `siwc_enabled`.
+  - The visitor's ChatGPT token never enters a sandbox, is encrypted at rest, and is sent only by the gateway, with `store: false` and `stream: true` forced on Responses requests.
+  - `Battle.billing` is `corridor` or `chatgpt`. The spend ceiling counts only `corridor`.
+  - A ChatGPT plan usage limit voids the battle.
 - **Models:**
   - Claude Code offers `Sonnet 5.5 → claude-sonnet-5-5`, `Opus 5.5 → claude-opus-5-5` and `Haiku 5.5 → claude-haiku-5-5`.
   - Codex models come only from the `CODEX_MODELS` setting. If it is empty, Codex is hidden.
@@ -716,3 +723,94 @@ This task settles what the plan can't know yet: the exact event shapes and how e
 - [ ] **Step 3: Implement it.**
 - [ ] **Step 4: Run the tests and check they pass.** Run the full suites: `uv run pytest -v`, `pnpm vitest run`, `scripts/smoke.sh`.
 - [ ] **Step 5: Commit.** `git commit -m "feat: follow-up turns for both sides"` (after `git add`).
+
+### Task 17: Sign in with ChatGPT for Codex (off by default)
+
+**Files:**
+- Create: `docs/siwc-notes.md`, `server/src/ggskills/siwc/{crypto,oauth,store}.py`, `server/src/ggskills/api/siwc.py`, an Alembic revision
+- Modify: `config.py`, `gateway/app.py`, `gateway/tokens.py` (plan-limit flag), `battles/runner.py`, `worker.py` (`spend_today_usd`), `api/battles.py`, `api/catalog.py` (`/api/options`), `api/auth.py` (`/api/me`)
+- Modify (web): `web/src/api.ts`, `components/Composer.tsx`, `components/Sidebar.tsx`, `pages/BattlePage.tsx`; Create `web/src/components/ChatGPTConnect.tsx`
+- Test: `server/tests/siwc/test_crypto.py`, `test_oauth.py`, `test_store.py`; `server/tests/api/test_siwc.py`; `server/tests/gateway/test_chatgpt_billing.py`; `server/tests/battles/test_chatgpt_battle.py`; `web/src/components/ChatGPTConnect.test.tsx`
+
+**Interfaces:**
+- Consumes: Tasks 1, 8, 9, 10, 11 and 12–13.
+- Produces:
+  - Settings:
+    - `siwc_enabled: bool = False`
+    - `siwc_client_id: str = ""`
+    - `siwc_client_secret: str = ""`
+    - `siwc_authorize_url: str = ""`
+    - `siwc_token_url: str = ""`
+    - `siwc_scopes: list[str] = []`
+    - `token_encryption_key: str = ""` (a Fernet key, required when `siwc_enabled`; startup fails without it)
+  - Database (new revision):
+    - `chatgpt_connections(user_id pk/fk, access_token_enc bytea, refresh_token_enc bytea, expires_at timestamptz, account_id text null, created_at, updated_at)`
+    - `battles.billing text not null default 'corridor'`, checked to be one of `corridor|chatgpt`
+    - `gateway_tokens.plan_limited bool not null default false`
+  - `siwc.crypto`: `encrypt(key: str, plaintext: str) -> bytes` and `decrypt(key: str, blob: bytes) -> str`, using `cryptography.fernet`.
+  - `siwc.oauth`:
+    - `TokenSet(access_token: str, refresh_token: str, expires_at: datetime, account_id: str | None)`
+    - `SIWCClient(settings, transport: httpx.AsyncBaseTransport | None = None)`:
+      - `authorize_url(state: str, code_challenge: str) -> str` (authorization code + PKCE S256)
+      - `async exchange_code(code: str, code_verifier: str) -> TokenSet`
+      - `async refresh(refresh_token: str) -> TokenSet`
+  - `siwc.store`:
+    - `async save_connection(session, user_id, tokens: TokenSet, key: str) -> None`
+    - `async get_fresh_access_token(session, user_id, client: SIWCClient, key: str, *, min_valid_s: int) -> str`. It refreshes when the token expires within `min_valid_s`, and raises `ChatGPTDisconnected` when there is no connection or the refresh fails.
+    - `async delete_connection(session, user_id) -> None`
+  - HTTP:
+    - `GET /auth/chatgpt/login` → 302 (state and verifier kept in the session).
+    - `GET /auth/chatgpt/callback` → stores the tokens and redirects to `public_url`.
+    - `DELETE /api/me/chatgpt` → 204.
+    - All three return 404 when disabled.
+    - `GET /api/me` gains `chatgpt_connected: bool`, and `GET /api/options` gains `siwc_enabled: bool`.
+    - `POST /api/battles` takes an optional `billing` (default `corridor`). `chatgpt` returns 400 `{"error": "billing"}` unless the harness is `codex`, `siwc_enabled` is on, and the user is connected.
+    - `GET /api/battles/{id}` gains `billing`.
+  - Runner: for a `chatgpt` battle, before creating sandboxes, calls `get_fresh_access_token(min_valid_s=battle_max_s)`. On `ChatGPTDisconnected` the battle is `void` with failure reason `chatgpt_disconnected`. A side whose gateway token row has `plan_limited` is `infra_failed`, and the battle is void with reason `plan_limit`.
+  - Gateway: for `/openai/...` calls on a `chatgpt` battle, it gets the visitor's token with `get_fresh_access_token(min_valid_s=60)` and sends `Authorization: Bearer <it>` (never Corridor's key). On `POST .../responses` it rewrites the JSON body so `store` is false and `stream` is true. When OpenAI reports a usage limit (the shape recorded in `docs/siwc-notes.md`), it sets `plan_limited` and passes the error through.
+  - Worker: `spend_today_usd` counts only `billing = 'corridor'` battles.
+  - Web:
+    - When Codex is the selected harness and `siwc_enabled` is on, the composer shows **Sign in with ChatGPT**, with the line "Run Codex battles on your own ChatGPT plan" (button styling per OpenAI's UI guidelines in the notes). Once connected, it shows a pill "Your ChatGPT plan" (on by default, and clicking it switches to Corridor's key).
+    - The sidebar account area gets **Disconnect ChatGPT**.
+    - The battle top line adds "· your ChatGPT plan" for `chatgpt` battles.
+    - A `plan_limit` void shows "Your ChatGPT plan's usage limit was reached. This battle doesn't count."
+
+- [ ] **Step 1: Write `docs/siwc-notes.md` from OpenAI's docs.** Read https://developers.openai.com/siwc and its sign-in, token-reference, profiles-and-sessions, self-hosted-vms, errors-and-recovery, ui-ux-guidelines and Codex app-server pages. Record:
+  - the authorize and token URLs;
+  - the scopes needed to use the user's plan for Responses requests;
+  - the PKCE and refresh rules, and token lifetimes;
+  - account or workspace ids, and what `ext_agent_host_id` means for a hosted app;
+  - the usage-limit error shape;
+  - the request constraints (`store: false`, `stream: true`, unsupported tools);
+  - the sign-in button guidelines.
+
+  Mark anything the docs reserve for approved partners as "pending OpenAI partner docs", and use settings for those values, not constants. Commit the notes.
+- [ ] **Step 2: Write the failing tests.**
+  - `test_crypto.py`: `test_round_trip`; `test_wrong_key_fails`.
+  - `test_oauth.py` (with a `MockTransport` token endpoint):
+    - `test_authorize_url_has_pkce_and_state`: the query has `code_challenge_method=S256`, `state`, `client_id` and the scopes.
+    - `test_exchange_code`
+    - `test_refresh`
+  - `test_store.py`:
+    - `test_saved_tokens_are_encrypted`: the stored bytes don't contain the access token.
+    - `test_fresh_token_refreshes_when_expiring`
+    - `test_disconnected_raises`
+  - `test_siwc.py`:
+    - `test_disabled_returns_404`
+    - `test_login_callback_connects` (fake client)
+    - `test_disconnect_deletes_tokens`
+    - `test_create_chatgpt_battle_rules`: Claude Code → 400; not connected → 400; disabled → 400; Codex and connected → 201 with `billing == "chatgpt"`.
+  - `test_chatgpt_billing.py`:
+    - `test_gateway_uses_visitor_token_and_forces_store_false`: the upstream sees `Bearer <visitor token>` and a body with `store` false and `stream` true. Corridor's key never appears.
+    - `test_usage_limit_sets_plan_limited`
+    - `test_corridor_battle_unchanged`
+  - `test_chatgpt_battle.py`:
+    - `test_visitor_token_never_reaches_sandbox`: the FakeSandbox records every env and every file written; the visitor's token string appears in none.
+    - `test_disconnected_voids_battle`
+    - `test_plan_limit_voids_battle`
+    - `test_spend_excludes_chatgpt_billing`
+  - `ChatGPTConnect.test.tsx`: the sign-in button shows for Codex when enabled and disconnected; it's hidden for Claude Code; when connected, the "Your ChatGPT plan" pill shows and is on by default.
+- [ ] **Step 3: Run them and check they fail.** `uv run pytest tests/siwc tests/api/test_siwc.py tests/gateway/test_chatgpt_billing.py tests/battles/test_chatgpt_battle.py -v` and `pnpm vitest run src/components/ChatGPTConnect.test.tsx`.
+- [ ] **Step 4: Implement it.** Add `cryptography` to the server dependencies.
+- [ ] **Step 5: Run the tests and check they pass.** Then run the full suites, `uv run pytest -v` and `pnpm vitest run`, and `scripts/smoke.sh` with `siwc_enabled` off, which must be unchanged.
+- [ ] **Step 6: Commit.** `git commit -m "feat: sign in with ChatGPT for Codex battles (off by default)"` (after `git add`).
