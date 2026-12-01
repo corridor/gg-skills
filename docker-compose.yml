@@ -10,5 +10,10 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
 
+networks:
+  sandbox:
+    name: ggskills_sandbox
+    internal: true
+
 volumes:
   pgdata:
