@@ -17,10 +17,10 @@ class Codex:
 
     def first_turn_argv(self, task: str, skill_name: str | None, model_id: str) -> list[str]:
         prompt = f"${skill_name} {task}" if skill_name else task
-        return ["codex", "exec", *COMMON_FLAGS, "-m", model_id, prompt]
+        return ["codex", "exec", *COMMON_FLAGS, "-m", model_id, "--", prompt]
 
     def resume_argv(self, session_id: str, message: str, model_id: str) -> list[str]:
-        return ["codex", "exec", "resume", session_id, *COMMON_FLAGS, "-m", model_id, message]
+        return ["codex", "exec", "resume", session_id, *COMMON_FLAGS, "-m", model_id, "--", message]
 
     def env(self, gateway_url: str, token: str) -> dict[str, str]:
         return {

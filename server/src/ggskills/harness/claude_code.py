@@ -20,20 +20,20 @@ class ClaudeCode:
         return [
             "claude",
             "-p",
-            prompt,
             "--output-format",
             "stream-json",
             "--verbose",
             "--model",
             model_id,
             *PERMISSION_FLAGS,
+            "--",
+            prompt,
         ]
 
     def resume_argv(self, session_id: str, message: str, model_id: str) -> list[str]:
         return [
             "claude",
             "-p",
-            message,
             "--resume",
             session_id,
             "--output-format",
@@ -42,6 +42,8 @@ class ClaudeCode:
             "--model",
             model_id,
             *PERMISSION_FLAGS,
+            "--",
+            message,
         ]
 
     def env(self, gateway_url: str, token: str) -> dict[str, str]:
