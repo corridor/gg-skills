@@ -209,8 +209,12 @@ async def add_event(
     return row
 
 
-def event_json(row: BattleEvent) -> dict[str, Any]:
-    return {"id": row.id, "side": row.side, "turn": row.turn, "kind": row.kind, "payload": row.payload}
+def shown(rows: list[BattleEvent]) -> list[dict[str, Any]]:
+    """What the API should show for these visible rows: ids are 1-based positions, never BattleEvent.id."""
+    return [
+        {"id": n, "side": row.side, "turn": row.turn, "kind": row.kind, "payload": row.payload}
+        for n, row in enumerate(rows, start=1)
+    ]
 
 
 def parse_sse(text: str) -> list[dict[str, str]]:

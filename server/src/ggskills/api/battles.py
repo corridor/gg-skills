@@ -7,7 +7,7 @@ import mimetypes
 import posixpath
 import secrets
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 from urllib.parse import quote
@@ -23,7 +23,7 @@ from ggskills.api.auth import Sessionmaker, current_user, error_response
 from ggskills.battles.files import FileStore
 from ggskills.battles.rules import Side, is_counted, result_from_vote, visible_events
 from ggskills.config import Settings
-from ggskills.db.models import Battle, BattleEvent, BattleFile, Skill, SkillVersion, User
+from ggskills.db.models import Battle, BattleEvent, BattleFile, ModerationAttempt, Skill, SkillVersion, User
 from ggskills.harness.base import Harness
 from ggskills.moderation import ModerationUnavailable, Moderator
 from ggskills.worker import paused, queue_position
@@ -41,6 +41,10 @@ MY_BATTLES_LIMIT = 30
 TITLE_CHARS = 60
 FILE_CSP = "sandbox allow-scripts"
 TEXT_MEDIA_TYPES = {"application/json", "application/javascript", "application/xml"}
+# Owner-only data until the vote: never kept by shared caches or the browser's disk cache.
+NO_STORE = {"Cache-Control": "private, no-store"}
+# Far more events than any battle has; a larger Last-Event-ID is treated as no Last-Event-ID.
+MAX_LAST_EVENT_ID = 1_000_000
 
 
 class NewBattle(BaseModel):
@@ -72,8 +76,15 @@ def readable(battle: Battle, user_id: uuid.UUID | None) -> bool:
     return battle.user_id == user_id or (battle.status in REVEALED and not battle.hidden)
 
 
-def event_json(row: BattleEvent) -> dict[str, Any]:
-    return {"id": row.id, "side": row.side, "turn": row.turn, "kind": row.kind, "payload": row.payload}
+def event_json(row: BattleEvent, position: int) -> dict[str, Any]:
+    """An event as the API shows it. Its id is its 1-based position among the battle's visible events, never
+    BattleEvent.id: those ids are global and contiguous per write, so the gaps hidden events leave in them would
+    show which side has the skill."""
+    return {"id": position, "side": row.side, "turn": row.turn, "kind": row.kind, "payload": row.payload}
+
+
+def numbered(rows: Sequence[BattleEvent], *, revealed: bool) -> list[dict[str, Any]]:
+    return [event_json(row, n) for n, row in enumerate(visible_events(rows, revealed=revealed), start=1)]
 
 
 def _parse_id(raw: str) -> uuid.UUID | None:
@@ -84,11 +95,12 @@ def _parse_id(raw: str) -> uuid.UUID | None:
 
 
 def _last_event_id(raw: str | None) -> int:
-    try:
-        value = int(raw or 0)
-    except ValueError:
+    """The position to resume after. Anything that isn't a plausible position (not plain ASCII digits, or too
+    large) means "from the start"."""
+    if not raw or len(raw) > len(str(MAX_LAST_EVENT_ID)) or not (raw.isascii() and raw.isdigit()):
         return 0
-    return max(value, 0)
+    value = int(raw)
+    return value if value <= MAX_LAST_EVENT_ID else 0
 
 
 def _not_found() -> JSONResponse:
@@ -133,7 +145,7 @@ def router(
             "max_turns": settings.max_turns,
             "is_owner": is_owner,
             "can_vote": is_owner and battle.status == "ready" and battle.vote is None,
-            "events": [event_json(row) for row in visible_events(rows, revealed=revealed)],
+            "events": numbered(rows, revealed=revealed),
             "files": {side: [f.path for f in made if f.side == side] for side in SIDES},
             "failure_side": failure_side if failure_side in SIDES else None,
             "failure_reason": failure.get("reason"),
@@ -153,6 +165,15 @@ def router(
         since = datetime.now(UTC) - timedelta(days=1)
         count = await session.scalar(
             select(func.count()).select_from(Battle).where(Battle.user_id == user_id, Battle.created_at > since)
+        )
+        return int(count or 0)
+
+    async def moderated_today(session: AsyncSession, user_id: uuid.UUID) -> int:
+        since = datetime.now(UTC) - timedelta(days=1)
+        count = await session.scalar(
+            select(func.count())
+            .select_from(ModerationAttempt)
+            .where(ModerationAttempt.user_id == user_id, ModerationAttempt.created_at > since)
         )
         return int(count or 0)
 
@@ -183,7 +204,16 @@ def router(
                 return error_response(429, "daily_limit")
             if await paused(session, settings):
                 return error_response(503, "paused")
-            # end the read transaction rather than hold it open across the moderation call
+
+            # Every moderation call is a model call and a rejected task makes no battle, so attempts have their
+            # own daily cap. The attempt is recorded before the call (as not allowed until a verdict says so),
+            # under the user's row lock, so parallel requests can't both pass the count.
+            await session.execute(select(User.id).where(User.id == user.id).with_for_update())
+            if await moderated_today(session, user.id) >= settings.moderation_attempts_per_day:
+                return error_response(429, "daily_limit")
+            attempt = ModerationAttempt(user_id=user.id, allowed=False)
+            session.add(attempt)
+            # commit, releasing the lock, rather than hold a transaction open across the moderation call
             await session.commit()
 
             try:
@@ -192,10 +222,12 @@ def router(
                 return error_response(503, "moderation_unavailable")
             if not verdict.allowed:
                 return error_response(422, "moderation", reason=verdict.reason)
+            attempt.allowed = True
 
             # Lock the user's row and count again, so two starts at once can't both slip under the cap.
             await session.execute(select(User.id).where(User.id == user.id).with_for_update())
             if await started_today(session, user.id) >= settings.battles_per_user_per_day:
+                await session.commit()  # keeps the attempt's verdict
                 return error_response(429, "daily_limit")
             battle = Battle(
                 user_id=user.id,
@@ -221,7 +253,7 @@ def router(
             battle = await session.get(Battle, parsed, populate_existing=True)
             if battle is None or not readable(battle, user.id if user else None):
                 return _not_found()
-            return JSONResponse(await battle_json(session, battle, user))
+            return JSONResponse(await battle_json(session, battle, user), headers=NO_STORE)
 
     @r.post("/api/battles/{battle_id}/vote")
     async def vote(request: Request, battle_id: str, body: VoteBody) -> Response:
@@ -253,17 +285,30 @@ def router(
             )
             battle.status = "voted"
             await session.commit()
-            return JSONResponse(await battle_json(session, battle, user))
+            return JSONResponse(await battle_json(session, battle, user), headers=NO_STORE)
 
-    async def follow(battle_id: uuid.UUID, user_id: uuid.UUID | None, after: int) -> AsyncIterator[ServerSentEvent]:
-        """Polls the battle and relays what the visitor may see; ends after a final status or if access is lost."""
+    async def follow(
+        battle_id: uuid.UUID, user_id: uuid.UUID | None, resume_after: int
+    ) -> AsyncIterator[ServerSentEvent]:
+        """Polls the battle and relays what the visitor may see; ends after a final status or if access is lost.
+
+        Each event's SSE id is its position among visible events, as in GET, and the stream sends those after
+        position `resume_after`. Which events count as visible is fixed when the stream opens: if the vote
+        reveals hidden events while it is open, they aren't sent (the stream closes at that final status and the
+        page refetches the battle), so positions already sent never shift.
+        """
         last_status: dict[str, Any] | None = None
+        revealed: bool | None = None
+        seen_row = 0  # internal cursor over BattleEvent.id; never sent
+        position = 0
         while True:
             async with sessionmaker() as session:
                 # Status before events: an event committed before a status change is then always sent with it.
                 battle = await session.get(Battle, battle_id, populate_existing=True)
                 if battle is None or not readable(battle, user_id):
                     return
+                if revealed is None:
+                    revealed = battle.status in REVEALED
                 status = {
                     "status": battle.status,
                     "queue_position": await queue_position(session, battle_id) if battle.status == "queued" else 0,
@@ -271,15 +316,17 @@ def router(
                 rows = (
                     await session.scalars(
                         select(BattleEvent)
-                        .where(BattleEvent.battle_id == battle_id, BattleEvent.id > after)
+                        .where(BattleEvent.battle_id == battle_id, BattleEvent.id > seen_row)
                         .order_by(BattleEvent.id)
                     )
                 ).all()
-            for row in visible_events(rows, revealed=status["status"] in REVEALED):
-                yield ServerSentEvent(event="battle", id=str(row.id), data=json.dumps(event_json(row)))
+            for row in visible_events(rows, revealed=revealed):
+                position += 1
+                if position > resume_after:
+                    data = json.dumps(event_json(row, position))
+                    yield ServerSentEvent(event="battle", id=str(position), data=data)
             if rows:
-                # past hidden rows too: they are not re-sent if the vote reveals them while streaming
-                after = rows[-1].id
+                seen_row = rows[-1].id
             if status != last_status:
                 last_status = status
                 yield ServerSentEvent(event="status", data=json.dumps(status))
@@ -298,8 +345,8 @@ def router(
             user_id = user.id if user else None
             if battle is None or not readable(battle, user_id):
                 return _not_found()
-        after = _last_event_id(request.headers.get("last-event-id"))
-        return EventSourceResponse(follow(parsed, user_id, after))
+        resume_after = _last_event_id(request.headers.get("last-event-id"))
+        return EventSourceResponse(follow(parsed, user_id, resume_after))
 
     @r.get("/api/battles/{battle_id}/files/{side}/{path:path}")
     async def battle_file(request: Request, battle_id: str, side: str, path: str) -> Response:
@@ -323,7 +370,7 @@ def router(
             return _not_found()
 
         media_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
-        headers = {"Content-Security-Policy": FILE_CSP, "X-Content-Type-Options": "nosniff"}
+        headers = {"Content-Security-Policy": FILE_CSP, "X-Content-Type-Options": "nosniff", **NO_STORE}
         if media_type.startswith("text/") or media_type in TEXT_MEDIA_TYPES:
             media_type += "; charset=utf-8"
         else:
@@ -348,7 +395,8 @@ def router(
             [
                 {"id": str(battle_id), "title": task[:TITLE_CHARS], "created_at": created_at.isoformat()}
                 for battle_id, task, created_at in rows
-            ]
+            ],
+            headers=NO_STORE,
         )
 
     return r

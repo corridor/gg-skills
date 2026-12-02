@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     max_concurrent_battles: int = 4
     daily_spend_ceiling_usd: float = 50.0
     battles_per_user_per_day: int = 20
+    # each one is a model call, and a rejected task makes no battle, so it is capped on its own
+    moderation_attempts_per_day: int = 40
     turn_timeout_s: int = 600
     battle_max_s: int = 3600
     idle_shutdown_s: int = 900

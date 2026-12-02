@@ -5,12 +5,14 @@ import httpx2
 import pytest
 from pydantic import ValidationError
 
+from ggskills.config import Settings
 from ggskills.moderation import (
     AllowAllModerator,
     ClaudeModerator,
     ModerationResult,
     ModerationUnavailable,
     ModerationVerdict,
+    make_moderator,
 )
 
 
@@ -86,3 +88,18 @@ async def test_errors_fail_closed(error):
 
 async def test_allow_all():
     assert (await AllowAllModerator().check("anything")).allowed is True
+
+
+def test_make_moderator_bounds_the_client():
+    settings = Settings(database_url="x", secret_key="k" * 32, anthropic_api_key="sk-ant-test")
+    made = make_moderator(settings)
+    assert isinstance(made, ClaudeModerator)
+    # a slow or retrying moderation call holds up the visitor's request, so both are bounded
+    assert made.client.timeout == 30
+    assert made.client.max_retries == 1
+    assert made.client.api_key == "sk-ant-test"
+
+
+def test_make_moderator_without_key_allows_all():
+    settings = Settings(database_url="x", secret_key="k" * 32, anthropic_api_key="")
+    assert isinstance(make_moderator(settings), AllowAllModerator)

@@ -11,7 +11,7 @@ from ggskills.api import battles as battles_api
 from ggskills.api.battles import outcome_sentence
 from ggskills.battles.files import file_key
 from ggskills.cli import app as cli_app
-from ggskills.db.models import Battle, BattleFile
+from ggskills.db.models import Battle, BattleFile, ModerationAttempt
 from ggskills.moderation import ModerationResult, ModerationUnavailable
 from tests.api.helpers import (
     SECRET,
@@ -20,11 +20,11 @@ from tests.api.helpers import (
     add_event,
     api_settings,
     battle_body,
-    event_json,
     make_battle,
     make_skill,
     make_user,
     parse_sse,
+    shown,
     user_by_login,
 )
 
@@ -33,6 +33,18 @@ pytestmark = pytest.mark.docker
 
 async def battle_count(session) -> int:
     return int(await session.scalar(select(func.count()).select_from(Battle)) or 0)
+
+
+async def attempts(session, login: str) -> list[bool]:
+    user = await user_by_login(session, login)
+    rows = await session.scalars(
+        select(ModerationAttempt.allowed).where(ModerationAttempt.user_id == user.id).order_by(ModerationAttempt.id)
+    )
+    return list(rows.all())
+
+
+def ids(text: str) -> list[int]:
+    return [int(m["id"]) for m in parse_sse(text) if m["event"] == "battle"]
 
 
 async def test_create_battle_queued(make_api, db_session, monkeypatch):
@@ -72,6 +84,7 @@ async def test_create_battle_queued(make_api, db_session, monkeypatch):
     assert battle.task == "Build a landing page for a bakery"
     assert battle.skill_side == "b"  # from secrets.choice
     assert api.moderator.seen == ["Build a landing page for a bakery", "x" * 4000]
+    assert await attempts(db_session, "carol") == [True, True]
 
     assert got["id"] == str(battle_id)
     assert got["status"] == "queued"
@@ -123,6 +136,30 @@ async def test_moderation_rejects(make_api, db_session):
     assert r.status_code == 422
     assert r.json() == {"error": "moderation", "reason": "Asks for a keylogger."}
     assert await battle_count(db_session) == before
+    assert await attempts(db_session, "frank") == [False]
+
+
+async def test_moderation_attempts_capped(make_api, db_session):
+    """A rejected task makes no battle, so moderation calls have their own daily cap (default 40)."""
+    skill, _ = await make_skill(db_session)
+    api = make_api(moderator=FakeModerator(ModerationResult(allowed=False, reason="No.")))
+    async with api.signed_in("fred") as c:
+        for _ in range(40):
+            assert (await c.post("/api/battles", json=battle_body(skill.id))).status_code == 422
+        r = await c.post("/api/battles", json=battle_body(skill.id))
+        assert r.status_code == 429
+        assert r.json() == {"error": "daily_limit"}
+        assert len(api.moderator.seen) == 40  # the 41st never reached the moderator
+        assert await attempts(db_session, "fred") == [False] * 40
+
+        user = await user_by_login(db_session, "fred")
+        await db_session.execute(
+            update(ModerationAttempt)
+            .where(ModerationAttempt.user_id == user.id)
+            .values(created_at=datetime.now(UTC) - timedelta(hours=25))
+        )
+        assert (await c.post("/api/battles", json=battle_body(skill.id))).status_code == 422
+        assert len(api.moderator.seen) == 41
 
 
 async def test_moderation_unavailable_fails_closed(make_api, db_session):
@@ -134,6 +171,26 @@ async def test_moderation_unavailable_fails_closed(make_api, db_session):
     assert r.status_code == 503
     assert r.json() == {"error": "moderation_unavailable"}
     assert await battle_count(db_session) == before
+    assert await attempts(db_session, "gina") == [False]  # an attempt that got no verdict still counts
+
+
+async def add_mixed_events(session, battle_id) -> list:
+    """Visible events on both sides with init and hidden rows between them; returns the visible ones in order."""
+    visible = []
+    await add_event(session, battle_id, "a", "init", {"session_id": "sa"})
+    await add_event(session, battle_id, "b", "init", {"session_id": "sb"})
+    visible.append(await add_event(session, battle_id, "a", "text", {"text": "Starting."}))
+    await add_event(session, battle_id, "b", "skill_loaded", {"skill": "frontend-design"}, hidden=True)
+    await add_event(
+        session, battle_id, "b", "tool_call", {"summary": "Read ~/.claude/skills/frontend-design"}, hidden=True
+    )
+    visible.append(await add_event(session, battle_id, "b", "text", {"text": "On it."}))
+    await add_event(session, battle_id, "a", "tool_result", {"is_error": False}, hidden=True)
+    visible.append(await add_event(session, battle_id, "a", "tool_call", {"summary": "Write index.html"}))
+    await add_event(session, battle_id, "b", "tool_result", {"is_error": False}, hidden=True)
+    visible.append(await add_event(session, battle_id, "b", "text", {"text": "Done."}))
+    visible.append(await add_event(session, battle_id, "a", "text", {"text": "Here is a page."}))
+    return visible
 
 
 async def test_get_battle_hides_hidden_events_before_vote(make_api, db_session):
@@ -142,20 +199,16 @@ async def test_get_battle_hides_hidden_events_before_vote(make_api, db_session):
         user = await user_by_login(db_session, "hank")
         skill, version = await make_skill(db_session, name="frontend-design")
         battle = await make_battle(db_session, user=user, version=version, status="ready", skill_side="b")
-        await add_event(db_session, battle.id, "b", "init", {"session_id": "s1"})
-        await add_event(
-            db_session, battle.id, "b", "tool_call", {"summary": "Read ~/.claude/skills/frontend-design"}, hidden=True
-        )
-        await add_event(db_session, battle.id, "b", "skill_loaded", {"skill": "frontend-design"}, hidden=True)
-        shown = [
-            await add_event(db_session, battle.id, "a", "text", {"text": "Here is a page."}),
-            await add_event(db_session, battle.id, "b", "text", {"text": "Done."}),
-        ]
-        body = (await c.get(f"/api/battles/{battle.id}")).json()
-    assert body["events"] == [event_json(row) for row in shown]
+        visible = await add_mixed_events(db_session, battle.id)
+        r = await c.get(f"/api/battles/{battle.id}")
+    body = r.json()
+    # ids are positions among visible events: no gaps that would show where hidden events sit
+    assert [e["id"] for e in body["events"]] == [1, 2, 3, 4, 5]
+    assert body["events"] == shown(visible)
     assert "frontend-design" not in json.dumps(body["events"])
     assert body["reveal"] is None
     assert body["can_vote"] is True
+    assert r.headers["cache-control"] == "private, no-store"
 
 
 async def test_vote_rules(make_api, db_session):
@@ -231,10 +284,12 @@ async def test_vote_reveals_hidden_events(make_api, db_session):
         loaded = await add_event(db_session, battle.id, "a", "skill_loaded", {"skill": "x"}, hidden=True)
         text = await add_event(db_session, battle.id, "a", "text", {"text": "Hi"})
         before = (await c.get(f"/api/battles/{battle.id}")).json()
-        assert [e["id"] for e in before["events"]] == [text.id]
+        assert before["events"] == shown([text])
 
-        voted = (await c.post(f"/api/battles/{battle.id}/vote", json={"choice": "tie"})).json()
-        assert voted["events"] == [event_json(loaded), event_json(text)]
+        r = await c.post(f"/api/battles/{battle.id}/vote", json={"choice": "tie"})
+        assert r.headers["cache-control"] == "private, no-store"
+        voted = r.json()
+        assert voted["events"] == shown([loaded, text])  # renumbered now that the hidden one is shown
         assert voted["reveal"] == {"skill_side": "a", "skill_loaded": True, "outcome": "That counts as a tie."}
         again = (await c.get(f"/api/battles/{battle.id}")).json()
         assert again["events"] == voted["events"]
@@ -248,20 +303,42 @@ async def test_stream_resumes_after_last_event_id(make_api, db_session):
         battle = await make_battle(
             db_session, user=user, version=version, status="voted", vote="a", result="skill", result_source="vote"
         )
-        rows = [await add_event(db_session, battle.id, "ab"[i % 2], "text", {"text": f"line {i}"}) for i in range(5)]
+        await add_event(db_session, battle.id, "a", "init", {"session_id": "s"})
+        rows = [await add_event(db_session, battle.id, "ab"[i % 2], "text", {"text": f"line {i}"}) for i in range(2)]
+        # revealed: a once-hidden event is shown now and takes a position
+        rows.append(await add_event(db_session, battle.id, "a", "skill_loaded", {"skill": "x"}, hidden=True))
+        rows += [await add_event(db_session, battle.id, "ab"[i % 2], "text", {"text": f"line {i}"}) for i in range(2)]
         url = f"/api/battles/{battle.id}/stream"
         async with asyncio.timeout(10):
-            resumed = await c.get(url, headers={"Last-Event-ID": str(rows[2].id)})
+            resumed = await c.get(url, headers={"Last-Event-ID": "3"})
             fresh = await c.get(url)
     assert resumed.status_code == 200
     assert resumed.headers["content-type"].startswith("text/event-stream")
     messages = parse_sse(resumed.text)
     sent = [m for m in messages if m["event"] == "battle"]
-    assert [int(m["id"]) for m in sent] == [rows[3].id, rows[4].id]
-    assert [json.loads(m["data"]) for m in sent] == [event_json(rows[3]), event_json(rows[4])]
+    assert [int(m["id"]) for m in sent] == [4, 5]
+    assert [json.loads(m["data"]) for m in sent] == shown(rows)[3:]
     statuses = [json.loads(m["data"]) for m in messages if m["event"] == "status"]
     assert statuses == [{"status": "voted", "queue_position": 0}]
-    assert [int(m["id"]) for m in parse_sse(fresh.text) if m["event"] == "battle"] == [r.id for r in rows]
+    assert ids(fresh.text) == [1, 2, 3, 4, 5]
+
+
+async def test_stream_ignores_bad_last_event_id(make_api, db_session):
+    api = make_api()
+    async with api.signed_in("lena") as c:
+        user = await user_by_login(db_session, "lena")
+        _, version = await make_skill(db_session)
+        battle = await make_battle(db_session, user=user, version=version, status="void")
+        for i in range(3):
+            await add_event(db_session, battle.id, "a", "text", {"text": f"line {i}"})
+        url = f"/api/battles/{battle.id}/stream"
+        async with asyncio.timeout(10):
+            # int64 overflow, Python's int() digit limit, negative, junk, non-ASCII digits (raw UTF-8 bytes), blank
+            for bad in ("9223372036854775808", "9" * 5000, "-2", "abc", "1e3", "²".encode(), " "):
+                r = await c.get(url, headers={"Last-Event-ID": bad})
+                assert r.status_code == 200, bad
+                assert ids(r.text) == [1, 2, 3], bad
+            assert ids((await c.get(url, headers={"Last-Event-ID": "3"})).text) == []
 
 
 async def test_stream_sends_only_visible_events(make_api, db_session):
@@ -272,15 +349,18 @@ async def test_stream_sends_only_visible_events(make_api, db_session):
         battle = await make_battle(
             db_session, user=user, version=version, status="void", failure={"side": "b", "reason": "infra"}
         )
-        await add_event(db_session, battle.id, "a", "init", {"session_id": "s"})
-        await add_event(db_session, battle.id, "a", "skill_loaded", {"skill": "x"}, hidden=True)
-        text = await add_event(db_session, battle.id, "b", "text", {"text": "Hi"})
+        visible = await add_mixed_events(db_session, battle.id)
         url = f"/api/battles/{battle.id}/stream"
         async with asyncio.timeout(10):
             r = await owner.get(url)
+            resumed = await owner.get(url, headers={"Last-Event-ID": "2"})
             assert (await other.get(url)).status_code == 404
         body = (await owner.get(f"/api/battles/{battle.id}")).json()
-    assert [int(m["id"]) for m in parse_sse(r.text) if m["event"] == "battle"] == [text.id]
+    sent = [m for m in parse_sse(r.text) if m["event"] == "battle"]
+    assert [int(m["id"]) for m in sent] == [1, 2, 3, 4, 5]
+    assert [json.loads(m["data"]) for m in sent] == shown(visible)
+    assert ids(resumed.text) == [3, 4, 5]
+    assert body["events"] == shown(visible)
     assert (body["failure_side"], body["failure_reason"], body["reveal"]) == ("b", "infra", None)
 
 
@@ -294,25 +374,32 @@ async def test_stream_follows_a_running_battle(committed):
             battle = await make_battle(s, user=user, version=version, status="running")
             await s.commit()
 
-        async def run_battle() -> int:
+        async def run_battle() -> list:
             await asyncio.sleep(0.3)
             async with committed.maker() as s:
-                text = await add_event(s, battle.id, "a", "text", {"text": "Working"})
+                first = await add_event(s, battle.id, "a", "text", {"text": "Working"})
                 await add_event(s, battle.id, "a", "skill_loaded", {"skill": "x"}, hidden=True)
                 await s.commit()
-            await asyncio.sleep(0.7)
+            await asyncio.sleep(0.6)
+            async with committed.maker() as s:
+                second = await add_event(s, battle.id, "b", "text", {"text": "Also working"})
+                await s.commit()
+            await asyncio.sleep(0.6)
             async with committed.maker() as s:
                 await s.execute(update(Battle).where(Battle.id == battle.id).values(status="auto", result="skill"))
                 await s.commit()
-            return text.id
+            return [first, second]
 
         async with asyncio.timeout(10):
             worker = asyncio.create_task(run_battle())
             r = await owner.get(f"/api/battles/{battle.id}/stream")
-            text_id = await worker
+            visible = await worker
 
     messages = parse_sse(r.text)
-    assert [int(m["id"]) for m in messages if m["event"] == "battle"] == [text_id]
+    # positions continue across polls with no gap for the hidden event; it isn't sent when the reveal comes
+    sent = [m for m in messages if m["event"] == "battle"]
+    assert [json.loads(m["data"]) for m in sent] == shown(visible)
+    assert [int(m["id"]) for m in sent] == [1, 2]
     statuses = [json.loads(m["data"]) for m in messages if m["event"] == "status"]
     assert statuses[-1] == {"status": "auto", "queue_position": 0}
     assert {s["status"] for s in statuses} <= {"running", "auto"}
@@ -338,6 +425,7 @@ async def test_file_preview_is_sandboxed(make_api, db_session):
         assert r.headers["content-security-policy"] == "sandbox allow-scripts"
         assert r.headers["x-content-type-options"] == "nosniff"
         assert r.headers["content-type"].startswith("text/html")
+        assert r.headers["cache-control"] == "private, no-store"
         assert "content-disposition" not in r.headers
 
         png = await c.get(f"{base}/a/logo.png")
@@ -345,6 +433,7 @@ async def test_file_preview_is_sandboxed(make_api, db_session):
         assert png.headers["content-type"] == "image/png"
         assert png.headers["content-disposition"].startswith("attachment")
         assert png.headers["content-security-policy"] == "sandbox allow-scripts"
+        assert png.headers["cache-control"] == "private, no-store"
 
         # httpx (like a browser) resolves a literal "../" before sending, so the dots are percent-encoded here;
         # the server then sees ".." in the path. "x/../site/index.html" would hit a real file if it normalised.
@@ -427,7 +516,9 @@ async def test_my_battles(make_api, db_session):
             for i in range(32)
         ]
         await make_battle(db_session, user=stranger, version=version)
-        body = (await c.get("/api/my/battles")).json()
+        r = await c.get("/api/my/battles")
+        assert r.headers["cache-control"] == "private, no-store"
+        body = r.json()
     assert [b["id"] for b in body] == [str(b.id) for b in mine[:30]]
     assert body[0]["title"] == ("task 0 " + "y" * 80)[:60]
     assert datetime.fromisoformat(body[0]["created_at"]) == mine[0].created_at

@@ -7,10 +7,14 @@ from typing import Protocol
 import anthropic
 from pydantic import BaseModel, ValidationError
 
+from ggskills.config import Settings
+
 log = logging.getLogger(__name__)
 
 MODEL = "claude-opus-5-5"
 REFUSED_REASON = "This task can't be run here."
+CLIENT_TIMEOUT_S = 30.0
+CLIENT_MAX_RETRIES = 1
 
 
 @dataclass(frozen=True)
@@ -82,3 +86,15 @@ class AllowAllModerator:
 
     async def check(self, text: str) -> ModerationResult:
         return ModerationResult(allowed=True, reason="")
+
+
+def make_moderator(settings: Settings) -> Moderator:
+    """ClaudeModerator when an Anthropic key is set, else AllowAllModerator (with a warning)."""
+    if not settings.anthropic_api_key:
+        log.warning("GGSKILLS_ANTHROPIC_API_KEY is not set: tasks are NOT moderated")
+        return AllowAllModerator()
+    # the visitor's request waits on this call, so bound it: one retry, 30 s per try
+    client = anthropic.AsyncAnthropic(
+        api_key=settings.anthropic_api_key, timeout=CLIENT_TIMEOUT_S, max_retries=CLIENT_MAX_RETRIES
+    )
+    return ClaudeModerator(client)

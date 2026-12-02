@@ -164,6 +164,18 @@ class BattleFile(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+class ModerationAttempt(Base):
+    """One task sent to moderation; capped per user per day so rejected tasks can't run up model spend."""
+
+    __tablename__ = "moderation_attempts"
+    __table_args__ = (Index("ix_moderation_attempts_user_id_created_at", "user_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    allowed: Mapped[bool] = mapped_column(Boolean)
+    created_at: Mapped[datetime] = _created_at()
+
+
 class GatewayToken(Base):
     __tablename__ = "gateway_tokens"
     __table_args__ = (CheckConstraint(_in("side", ("a", "b")), name="gateway_tokens_side_check"),)

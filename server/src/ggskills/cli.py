@@ -53,17 +53,12 @@ def api_cmd(port: Annotated[int, typer.Option("--port")] = 8080) -> None:
     from ggskills.api.app import create_app
     from ggskills.api.auth import GitHubOAuthClient
     from ggskills.battles.files import LocalFileStore
-    from ggskills.moderation import AllowAllModerator, ClaudeModerator, Moderator
+    from ggskills.moderation import make_moderator
 
     logging.basicConfig(level=logging.INFO)
     log = logging.getLogger("ggskills.api")
     settings = Settings()
-    moderator: Moderator
-    if settings.anthropic_api_key:
-        moderator = ClaudeModerator(anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key))
-    else:
-        log.warning("GGSKILLS_ANTHROPIC_API_KEY is not set: tasks are NOT moderated")
-        moderator = AllowAllModerator()
+    moderator = make_moderator(settings)
     if not settings.github_client_id:
         log.warning("GGSKILLS_GITHUB_CLIENT_ID is not set: GitHub sign-in will not work")
     github = GitHubOAuthClient(
