@@ -111,6 +111,7 @@ class Battle(Base):
         CheckConstraint(
             "result_source IS NULL OR " + _in("result_source", ("vote", "auto")), name="battles_result_source_check"
         ),
+        CheckConstraint(_in("billing", ("corridor", "chatgpt")), name="battles_billing_check"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -138,6 +139,8 @@ class Battle(Base):
     hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     # set once the battle's sandboxes are shut down; follow-ups are possible only while it is null
     sandboxes_closed_at: Mapped[datetime | None]
+    # who pays for the model calls: Corridor's API key, or the visitor's ChatGPT plan (Codex only)
+    billing: Mapped[str] = mapped_column(String, default="corridor", server_default="corridor")
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -192,6 +195,24 @@ class BattleClosure(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+class ChatGPTConnection(Base):
+    """A visitor's Sign in with ChatGPT tokens, encrypted at rest; never sent into a sandbox."""
+
+    __tablename__ = "chatgpt_connections"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    client_id: Mapped[str] = mapped_column(String)
+    account_id: Mapped[str] = mapped_column(String)  # the ID token's `sub`
+    access_token_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    refresh_token_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    id_token_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    scopes: Mapped[list[str]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    expires_at: Mapped[datetime]
+    earliest_refresh_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
 class ModerationAttempt(Base):
     """One task sent to moderation; capped per user per day so rejected tasks can't run up model spend."""
 
@@ -217,5 +238,7 @@ class GatewayToken(Base):
     output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     cache_read_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     upstream_errors: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    # the visitor's ChatGPT plan hit its usage limit on this token (ChatGPT-billed battles)
+    plan_limited: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     token_cap: Mapped[int] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = _created_at()

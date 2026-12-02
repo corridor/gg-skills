@@ -30,3 +30,22 @@ class Settings(BaseSettings):
     files_dir: str = "/data/files"
     # a runaway guard per side, not a budget: CLIs resend context and cache reads are metered as input
     per_side_token_cap: int = 3_000_000
+    # Sign in with ChatGPT (Codex battles on the visitor's own ChatGPT plan); off until OpenAI approves the
+    # integration. See docs/siwc-notes.md.
+    siwc_enabled: bool = False
+    siwc_client_id: str = ""
+    siwc_client_secret: str = ""
+    siwc_authorize_url: str = "https://auth.openai.com/api/accounts/authorize"
+    siwc_token_url: str = "https://auth.openai.com/api/accounts/oauth/token"
+    siwc_issuer: str = "https://auth.openai.com"
+    siwc_scopes: list[str] = [
+        "openid",
+        "profile",
+        "email",
+        "offline_access",
+        "resource.invoke",
+        "chatgpt.tokens.use.direct",
+    ]
+    siwc_resource: str = "https://api.openai.com/v1"
+    # a Fernet key; required when siwc_enabled, since visitors' ChatGPT tokens are stored encrypted with it
+    token_encryption_key: str = ""

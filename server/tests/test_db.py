@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from ggskills.db.models import Battle, BattleClosure, BattleFollowup, Skill, SkillVersion, User
+from ggskills.db.models import Battle, BattleClosure, BattleFollowup, ChatGPTConnection, Skill, SkillVersion, User
 
 pytestmark = pytest.mark.docker
 
@@ -104,5 +104,26 @@ async def test_followup_closure_and_sandboxes_closed_at(db_session):
 async def test_followup_status_is_checked(db_session):
     battle = await _battle(db_session)
     db_session.add(BattleFollowup(battle_id=battle.id, turn=2, text="x", status="lost"))
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+
+
+async def test_chatgpt_connection_and_billing_columns(db_session):
+    battle = await _battle(db_session)
+    assert battle.billing == "corridor"
+    db_session.add(
+        ChatGPTConnection(
+            user_id=battle.user_id,
+            client_id="oaiapp_x",
+            account_id="sub-1",
+            access_token_enc=b"a",
+            refresh_token_enc=b"r",
+            id_token_enc=b"i",
+            scopes=["openid", "chatgpt.tokens.use.direct"],
+            expires_at=datetime.now(UTC),
+        )
+    )
+    await db_session.flush()
+    battle.billing = "nobody"
     with pytest.raises(IntegrityError):
         await db_session.flush()
