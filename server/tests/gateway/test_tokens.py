@@ -91,3 +91,13 @@ async def test_token_side_is_checked(db_session):
     with pytest.raises(IntegrityError):
         async with db_session.begin_nested():
             await issue_token(db_session, battle_id, "c", ttl_s=60, token_cap=100)  # ty: ignore[invalid-argument-type]
+
+
+async def test_cache_reads_are_stored_apart_and_not_capped(db_session):
+    battle_id = await make_battle(db_session)
+    plain = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=100)
+    row = await check_token(db_session, plain)
+    await add_usage(db_session, row.token_hash, 10, 5, 1_000_000)
+    usage = await battle_usage(db_session, battle_id)
+    assert (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens) == (10, 5, 1_000_000)
+    await check_token(db_session, plain)  # cache reads do not count against the cap

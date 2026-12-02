@@ -26,6 +26,7 @@ class Usage:
     input_tokens: int
     output_tokens: int
     upstream_errors: int
+    cache_read_tokens: int = 0
 
 
 def hash_token(plaintext: str) -> str:
@@ -64,13 +65,16 @@ async def check_token(session: AsyncSession, plaintext: str) -> GatewayToken:
     return row
 
 
-async def add_usage(session: AsyncSession, token_hash: str, input_tokens: int, output_tokens: int) -> None:
+async def add_usage(
+    session: AsyncSession, token_hash: str, input_tokens: int, output_tokens: int, cache_read_tokens: int = 0
+) -> None:
     await session.execute(
         update(GatewayToken)
         .where(GatewayToken.token_hash == token_hash)
         .values(
             input_tokens=GatewayToken.input_tokens + input_tokens,
             output_tokens=GatewayToken.output_tokens + output_tokens,
+            cache_read_tokens=GatewayToken.cache_read_tokens + cache_read_tokens,
         )
     )
     await session.flush()
@@ -92,10 +96,11 @@ async def _usage(session: AsyncSession, *where: ColumnElement[bool]) -> Usage:
                 func.coalesce(func.sum(GatewayToken.input_tokens), 0),
                 func.coalesce(func.sum(GatewayToken.output_tokens), 0),
                 func.coalesce(func.sum(GatewayToken.upstream_errors), 0),
+                func.coalesce(func.sum(GatewayToken.cache_read_tokens), 0),
             ).where(*where)
         )
     ).one()
-    return Usage(int(row[0]), int(row[1]), int(row[2]))
+    return Usage(int(row[0]), int(row[1]), int(row[2]), int(row[3]))
 
 
 async def battle_usage(session: AsyncSession, battle_id: uuid.UUID) -> Usage:

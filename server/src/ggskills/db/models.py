@@ -175,6 +175,7 @@ class GatewayToken(Base):
     revoked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+    cache_read_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     upstream_errors: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     token_cap: Mapped[int] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = _created_at()

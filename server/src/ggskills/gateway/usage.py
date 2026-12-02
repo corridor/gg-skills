@@ -8,6 +8,7 @@ class _Meter:
     def __init__(self) -> None:
         self.input_tokens = 0
         self.output_tokens = 0
+        self.cache_read_tokens = 0
         self._buf = b""
 
     def feed(self, chunk: bytes) -> None:
@@ -39,10 +40,12 @@ class _Meter:
 
 
 class AnthropicMeter(_Meter):
+    """Cache reads are reported apart from input: they are billed at a fraction of the input rate."""
+
     def _event(self, data: dict[str, Any]) -> None:
         kind = data.get("type")
         if kind == "message_start":
-            self.input_tokens = self._input((data.get("message") or {}).get("usage"))
+            self._usage((data.get("message") or {}).get("usage"))
         elif kind == "message_delta":
             out = (data.get("usage") or {}).get("output_tokens")
             if isinstance(out, int):
@@ -50,15 +53,13 @@ class AnthropicMeter(_Meter):
 
     def _body(self, data: dict[str, Any]) -> None:
         usage = data.get("usage") or {}
-        self.input_tokens = self._input(usage)
+        self._usage(usage)
         self.output_tokens = usage.get("output_tokens") or 0
 
-    @staticmethod
-    def _input(usage: dict[str, Any] | None) -> int:
+    def _usage(self, usage: dict[str, Any] | None) -> None:
         usage = usage or {}
-        return sum(
-            usage.get(k) or 0 for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-        )
+        self.input_tokens = (usage.get("input_tokens") or 0) + (usage.get("cache_creation_input_tokens") or 0)
+        self.cache_read_tokens = usage.get("cache_read_input_tokens") or 0
 
 
 class OpenAIMeter(_Meter):
@@ -68,5 +69,9 @@ class OpenAIMeter(_Meter):
 
     def _body(self, data: dict[str, Any]) -> None:
         usage = data.get("usage") or {}
-        self.input_tokens = usage.get("input_tokens") or usage.get("prompt_tokens") or 0
+        total_in = usage.get("input_tokens") or usage.get("prompt_tokens") or 0
+        details = usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {}
+        cached = min(details.get("cached_tokens") or 0, total_in)
+        self.input_tokens = total_in - cached
+        self.cache_read_tokens = cached
         self.output_tokens = usage.get("output_tokens") or usage.get("completion_tokens") or 0

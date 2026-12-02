@@ -40,6 +40,38 @@ def gateway_cmd(port: Annotated[int, typer.Option("--port")] = 8081) -> None:
     uvicorn.run(create_gateway_app(settings, sessionmaker), host="0.0.0.0", port=port)
 
 
+@app.command("worker")
+def worker_cmd() -> None:
+    """Run the battle worker: claims queued battles and runs them, within the concurrency and spend limits."""
+    import logging
+    import signal
+
+    from ggskills.battles.files import LocalFileStore
+    from ggskills.battles.runner import RunnerDeps
+    from ggskills.harness.registry import harnesses
+    from ggskills.sandbox.docker import DockerSandboxProvider
+    from ggskills.worker import worker_loop
+
+    logging.basicConfig(level=logging.INFO)
+    settings = Settings()
+    deps = RunnerDeps(
+        sessionmaker=make_sessionmaker(make_engine(settings.database_url)),
+        provider=DockerSandboxProvider(settings.sandbox_image, settings.sandbox_network),
+        harnesses=harnesses(settings),
+        files=LocalFileStore(Path(settings.files_dir)),
+        settings=settings,
+    )
+
+    async def run() -> None:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop.set)
+        await worker_loop(deps, stop=stop)
+
+    asyncio.run(run())
+
+
 @sandbox.command("setup")
 def sandbox_setup_cmd() -> None:
     """Create the isolated sandbox docker network if it does not exist."""

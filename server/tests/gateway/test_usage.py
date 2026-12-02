@@ -32,7 +32,7 @@ def test_anthropic_meter_sse():
     meter = AnthropicMeter()
     for i in range(0, len(body), 7):  # arbitrary chunk boundaries
         meter.feed(body[i : i + 7])
-    assert (meter.input_tokens, meter.output_tokens) == (25, 42)
+    assert (meter.input_tokens, meter.output_tokens, meter.cache_read_tokens) == (15, 42, 10)
 
 
 def test_anthropic_feed_json():
@@ -40,7 +40,7 @@ def test_anthropic_feed_json():
     meter.feed_json(
         json.dumps({"usage": {"input_tokens": 3, "cache_read_input_tokens": 2, "output_tokens": 9}}).encode()
     )
-    assert (meter.input_tokens, meter.output_tokens) == (5, 9)
+    assert (meter.input_tokens, meter.output_tokens, meter.cache_read_tokens) == (3, 9, 2)
 
 
 def test_openai_meter_sse():
@@ -60,3 +60,13 @@ def test_openai_feed_json():
     meter = OpenAIMeter()
     meter.feed_json(json.dumps({"usage": {"input_tokens": 4, "output_tokens": 2}}).encode())
     assert (meter.input_tokens, meter.output_tokens) == (4, 2)
+
+
+def test_openai_meter_splits_cached_tokens():
+    meter = OpenAIMeter()
+    meter.feed_json(
+        json.dumps(
+            {"usage": {"input_tokens": 30, "output_tokens": 7, "input_tokens_details": {"cached_tokens": 12}}}
+        ).encode()
+    )
+    assert (meter.input_tokens, meter.output_tokens, meter.cache_read_tokens) == (18, 7, 12)

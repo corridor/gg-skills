@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     openai_api_key: str = ""
     codex_models: list[str] = []
+    # {"model-id": [input, output]} in USD per million tokens
+    codex_prices: dict[str, tuple[float, float]] = {}
     gateway_internal_url: str = "http://gateway:8081"
     public_url: str = "http://localhost:5173"
     github_client_id: str = ""

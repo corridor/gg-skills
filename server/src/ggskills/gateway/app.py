@@ -71,7 +71,7 @@ def create_gateway_app(
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    async def record(token_hash: str, usage: tuple[int, int] | None, error: bool) -> None:
+    async def record(token_hash: str, usage: tuple[int, int, int] | None, error: bool) -> None:
         try:
             async with sessionmaker() as session:
                 if usage is not None:
@@ -139,7 +139,7 @@ def create_gateway_app(
                     await upstream.aclose()
                     if not is_sse and json_buf:
                         meter.feed_json(bytes(json_buf))
-                    await record(token_hash, (meter.input_tokens, meter.output_tokens), failed)
+                    await record(token_hash, (meter.input_tokens, meter.output_tokens, meter.cache_read_tokens), failed)
 
         out_headers = {k: v for k, v in upstream.headers.items() if k.lower() not in DROP_RESPONSE}
         return StreamingResponse(body_iter(), status_code=upstream.status_code, headers=out_headers)
