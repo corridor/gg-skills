@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import type { Options, Skill } from "../api";
 import { PillPicker } from "./PillPicker";
 
@@ -9,7 +9,11 @@ type Props = {
   options: Options;
   onSubmit: (v: BattleRequest) => void;
   busy: boolean;
+  /** Looks skills up by name or repo for the picker's search box. */
+  onSearch?: (q: string, signal: AbortSignal) => Promise<Skill[]>;
 };
+
+const SEARCH_DELAY_MS = 250;
 
 const layers = (
   <svg
@@ -29,14 +33,39 @@ const layers = (
   </svg>
 );
 
-export function Composer({ skills, options, onSubmit, busy }: Props) {
+export function Composer({ skills, options, onSubmit, busy, onSearch }: Props) {
   const [task, setTask] = useState("");
-  const [skillId, setSkillId] = useState<string>();
+  const [picked, setPicked] = useState<Skill>();
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<Skill[] | null>(null);
   const [harnessId, setHarnessId] = useState<string>();
   const [model, setModel] = useState<string>();
 
   // Choices fall back to the first entry, so the lists may arrive after the first render.
-  const skill = skills.find((s) => s.id === skillId) ?? skills[0];
+  const skill = picked ?? skills[0];
+  const menuSkills = results ?? skills;
+
+  // Debounced server search; a newer query aborts the older request so a late response can't replace it.
+  useEffect(() => {
+    if (!onSearch) return;
+    const q = query.trim();
+    if (!q) {
+      setResults(null);
+      return;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      onSearch(q, ctrl.signal)
+        .then((found) => {
+          if (!ctrl.signal.aborted) setResults(found);
+        })
+        .catch(() => {});
+    }, SEARCH_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [query, onSearch]);
   const harness = options.harnesses.find((h) => h.id === harnessId) ?? options.harnesses[0];
   const chosenModel = harness ? (harness.models.find((m) => m === model) ?? harness.models[0]) : undefined;
   const ready = Boolean(skill && harness && chosenModel && task.trim());
@@ -71,8 +100,9 @@ export function Composer({ skills, options, onSubmit, busy }: Props) {
             icon={layers}
             label={skill ? skill.name : "No skills yet"}
             selected={skill?.id}
-            items={skills.map((s) => ({ value: s.id, label: s.name, hint: s.repo }))}
-            onPick={setSkillId}
+            items={menuSkills.map((s) => ({ value: s.id, label: s.name, hint: s.repo }))}
+            onQueryChange={onSearch ? setQuery : undefined}
+            onPick={(id) => setPicked(menuSkills.find((s) => s.id === id))}
           />
           <PillPicker
             title="Harness"

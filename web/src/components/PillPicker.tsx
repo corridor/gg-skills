@@ -12,6 +12,8 @@ type Props = {
   icon?: ReactNode;
   accent?: boolean;
   searchable?: boolean;
+  /** When set, the owner searches (e.g. on the server) and `items` is shown as given, not filtered here. */
+  onQueryChange?: (query: string) => void;
   disabled?: boolean;
 };
 
@@ -40,6 +42,7 @@ export function PillPicker({
   icon,
   accent,
   searchable,
+  onQueryChange,
   disabled,
 }: Props) {
   const [open, setOpen] = useState(false);
@@ -65,7 +68,8 @@ export function PillPicker({
   }, [open]);
 
   const q = query.trim().toLowerCase();
-  const shown = q ? items.filter((i) => `${i.label} ${i.hint ?? ""}`.toLowerCase().includes(q)) : items;
+  const shown =
+    q && !onQueryChange ? items.filter((i) => `${i.label} ${i.hint ?? ""}`.toLowerCase().includes(q)) : items;
 
   return (
     <div className="pill-root" ref={root}>
@@ -80,6 +84,7 @@ export function PillPicker({
         onClick={() => {
           setOpen((o) => !o);
           setQuery("");
+          onQueryChange?.("");
         }}
       >
         {icon}
@@ -99,7 +104,10 @@ export function PillPicker({
                 className="menu-search"
                 placeholder={`Search ${title.toLowerCase()}s`}
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  onQueryChange?.(e.target.value);
+                }}
                 // biome-ignore lint/a11y/noAutofocus: the menu was just opened by the user to search it
                 autoFocus
               />

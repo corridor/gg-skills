@@ -4,12 +4,12 @@ import type { ShellContext } from "../App";
 import {
   ApiError,
   createBattle,
-  GITHUB_LOGIN_URL,
   getOptions,
   getSkills,
   giveConsent,
   type Options,
   type Skill,
+  signIn,
 } from "../api";
 import { type BattleRequest, Composer } from "../components/Composer";
 import { ConsentDialog, PUBLIC_NOTICE } from "../components/ConsentDialog";
@@ -45,6 +45,8 @@ export function StartPage() {
       .catch(() => setLoadFailed(true));
   }, []);
 
+  const search = useCallback((q: string, signal: AbortSignal) => getSkills(q, 20, signal), []);
+
   const start = useCallback(
     async (v: BattleRequest) => {
       setBusy(true);
@@ -60,7 +62,7 @@ export function StartPage() {
         navigate(`/b/${id}`);
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) {
-          window.location.assign(GITHUB_LOGIN_URL);
+          signIn();
           return;
         }
         if (e instanceof ApiError && e.status === 403 && e.code === "consent_required") {
@@ -91,7 +93,7 @@ export function StartPage() {
     } catch (e) {
       setPending(null);
       if (e instanceof ApiError && e.status === 401) {
-        window.location.assign(GITHUB_LOGIN_URL);
+        signIn();
         return;
       }
       setError(errorMessage(e));
@@ -109,7 +111,7 @@ export function StartPage() {
         <p>You get two answers, one with the skill and one without. Pick the better one.</p>
       </div>
       {options ? (
-        <Composer skills={skills} options={options} onSubmit={submit} busy={busy} />
+        <Composer skills={skills} options={options} onSubmit={submit} busy={busy} onSearch={search} />
       ) : (
         <p className="muted" role={loadFailed ? "alert" : "status"}>
           {loadFailed ? "Couldn't load skills. Please refresh the page." : "Loading…"}

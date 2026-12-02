@@ -1,0 +1,118 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Outlet, Route, Routes } from "react-router";
+import type { Me, Options, Skill } from "../api";
+import * as api from "../api";
+import { StartPage } from "./StartPage";
+
+vi.mock("../api", async (orig) => ({ ...(await orig<typeof import("../api")>()), signIn: vi.fn() }));
+
+const skill: Skill = {
+  id: "s1",
+  name: "alpha",
+  repo: "org/alpha",
+  license: "MIT",
+  category: null,
+  description: null,
+  example_tasks: [],
+};
+const options: Options = { harnesses: [{ id: "claude-code", label: "Claude Code", models: ["Sonnet 5.5"] }] };
+
+type Reply = { status: number; body?: unknown };
+type Handler = (url: string, init?: RequestInit) => Reply;
+
+const json = ({ status, body }: Reply) =>
+  new Response(body === undefined ? null : JSON.stringify(body), { status });
+
+function mockApi(onBattle: Handler, extra: Record<string, Reply> = {}) {
+  const calls: string[] = [];
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    const key = `${init?.method ?? "GET"} ${url.split("?")[0]}`;
+    calls.push(key);
+    if (key === "POST /api/battles") return json(onBattle(url, init));
+    if (extra[key]) return json(extra[key]);
+    if (key === "GET /api/skills") return json({ status: 200, body: [skill] });
+    if (key === "GET /api/options") return json({ status: 200, body: options });
+    return json({ status: 404 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return calls;
+}
+
+function renderStart(me: Me | null = { login: "ann", consented: true }) {
+  const ctx = { me, refreshMe: vi.fn(), refreshBattles: vi.fn() };
+  render(
+    <MemoryRouter>
+      <Routes>
+        <Route element={<Outlet context={ctx} />}>
+          <Route index element={<StartPage />} />
+          <Route path="b/:id" element={<p>battle page</p>} />
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  );
+  return ctx;
+}
+
+async function submitTask() {
+  await userEvent.type(await screen.findByLabelText("Task"), "Build X");
+  await userEvent.click(screen.getByRole("button", { name: "Start battle" }));
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+test("a 401 on submit sends the browser to GitHub sign-in", async () => {
+  mockApi(() => ({ status: 401, body: { error: "login_required" } }));
+  renderStart(null);
+  await submitTask();
+  await waitFor(() => expect(api.signIn).toHaveBeenCalled());
+  expect(api.GITHUB_LOGIN_URL).toBe("/auth/github/login");
+});
+
+test("403 consent_required shows the dialog; I agree posts consent, retries and opens the battle", async () => {
+  let attempts = 0;
+  const calls = mockApi(
+    () =>
+      ++attempts === 1
+        ? { status: 403, body: { error: "consent_required" } }
+        : { status: 201, body: { id: "b9" } },
+    { "POST /api/me/consent": { status: 204 } },
+  );
+  const ctx = renderStart();
+  await submitTask();
+  const dialog = await screen.findByRole("dialog", { name: "Before your first battle" });
+  expect(dialog).toHaveTextContent(
+    "Your task and both answers are made public after you vote. Don't paste secrets.",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "I agree" }));
+  expect(await screen.findByText("battle page")).toBeInTheDocument();
+  expect(calls.filter((c) => c.startsWith("POST"))).toEqual([
+    "POST /api/battles",
+    "POST /api/me/consent",
+    "POST /api/battles",
+  ]);
+  expect(ctx.refreshMe).toHaveBeenCalled();
+});
+
+test.each([
+  [
+    422,
+    { error: "moderation", reason: "That asks for something harmful." },
+    "That asks for something harmful.",
+  ],
+  [429, { error: "daily_limit" }, "You've reached today's battle limit."],
+  [503, { error: "paused" }, "Battles are paused for today. Please try again tomorrow."],
+  [
+    503,
+    { error: "moderation_unavailable" },
+    "Task screening is unavailable right now. Please try again shortly.",
+  ],
+])("a %i error shows its message inline", async (status, body, message) => {
+  mockApi(() => ({ status, body }));
+  renderStart();
+  await submitTask();
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+});

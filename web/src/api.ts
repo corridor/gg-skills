@@ -113,8 +113,8 @@ const post = <T>(path: string, data?: unknown) =>
 export const getMe = () => request<Me>("/api/me");
 export const giveConsent = () => post<void>("/api/me/consent");
 export const getOptions = () => request<Options>("/api/options");
-export const getSkills = (q = "", limit = 20) =>
-  request<Skill[]>(`/api/skills?${new URLSearchParams({ q, limit: String(limit) })}`);
+export const getSkills = (q = "", limit = 20, signal?: AbortSignal) =>
+  request<Skill[]>(`/api/skills?${new URLSearchParams({ q, limit: String(limit) })}`, { signal });
 export const getLeaderboard = (harness = "", model = "") =>
   request<Leaderboard>(`/api/leaderboard?${new URLSearchParams({ harness, model })}`);
 export const createBattle = (b: NewBattle) => post<{ id: string }>("/api/battles", b);
@@ -129,6 +129,9 @@ export const battleFileUrl = (id: string, side: Side, path: string) =>
   `/api/battles/${encodeURIComponent(id)}/files/${side}/${path.split("/").map(encodeURIComponent).join("/")}`;
 
 export const GITHUB_LOGIN_URL = "/auth/github/login";
+
+/** Sends the browser to GitHub sign-in. */
+export const signIn = () => window.location.assign(GITHUB_LOGIN_URL);
 
 /** Follows a battle live. Returns a function that closes the stream. */
 export function openBattleStream(

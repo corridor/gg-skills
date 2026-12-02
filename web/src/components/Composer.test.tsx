@@ -44,3 +44,27 @@ test("submits chosen skill, harness, model and task", async () => {
     task: "Build X",
   });
 });
+
+test("typing in the skill search calls the API with the query, debounced", async () => {
+  const found = skill("s3", "gamma", "Gamma example task");
+  const onSearch = vi.fn().mockResolvedValue([found]);
+  render(<Composer skills={skills} options={options} onSubmit={() => {}} busy={false} onSearch={onSearch} />);
+  await userEvent.click(screen.getByRole("button", { name: /alpha/ }));
+  await userEvent.type(screen.getByRole("searchbox"), "gam");
+  expect(await screen.findByRole("option", { name: /gamma/ })).toBeInTheDocument();
+  expect(onSearch).toHaveBeenCalledTimes(1);
+  expect(onSearch).toHaveBeenCalledWith("gam", expect.any(AbortSignal));
+  expect(screen.queryByRole("option", { name: /alpha/ })).not.toBeInTheDocument();
+});
+
+test("a skill picked from search results stays chosen", async () => {
+  const onSubmit = vi.fn();
+  const onSearch = vi.fn().mockResolvedValue([skill("s3", "gamma", "g")]);
+  render(<Composer skills={skills} options={options} onSubmit={onSubmit} busy={false} onSearch={onSearch} />);
+  await userEvent.click(screen.getByRole("button", { name: /alpha/ }));
+  await userEvent.type(screen.getByRole("searchbox"), "gam");
+  await userEvent.click(await screen.findByRole("option", { name: /gamma/ }));
+  await userEvent.type(screen.getByLabelText("Task"), "Build X");
+  await userEvent.click(screen.getByRole("button", { name: "Start battle" }));
+  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ skillId: "s3" }));
+});
