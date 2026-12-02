@@ -1,3 +1,4 @@
 base_image=node:24-bookworm-slim
 @anthropic-ai/claude-code=2.1.333
 @openai/codex=0.172.0
+@google/gemini-cli=0.72.0

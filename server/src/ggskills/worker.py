@@ -25,6 +25,9 @@ PRICES_USD_PER_MTOK: dict[str, tuple[float, float]] = {
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-opus-5-5": (4.0, 20.0),
     "claude-haiku-5-5": (0.10, 0.50),
+    # Use the standard rate for the spend ceiling, including during introductory discounts.
+    "gemini-3.8-flash": (1.50, 7.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
 }
 CACHE_READ_FACTOR = 0.1  # cache reads cost a tenth of the input rate
 
@@ -35,7 +38,7 @@ FollowupRunner = Callable[[uuid.UUID, str, RunnerDeps], Awaitable[None]]
 
 
 def _prices(settings: Settings | None) -> dict[str, tuple[float, float]]:
-    return {**PRICES_USD_PER_MTOK, **(settings.codex_prices if settings else {})}
+    return {**PRICES_USD_PER_MTOK, **(settings.codex_prices | settings.gemini_prices if settings else {})}
 
 
 def _price(model_id: str, prices: dict[str, tuple[float, float]]) -> tuple[float, float]:

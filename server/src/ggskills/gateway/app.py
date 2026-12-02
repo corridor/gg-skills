@@ -22,13 +22,22 @@ from ggskills.gateway.tokens import (
     mark_plan_limited,
     mark_skill_loaded,
 )
-from ggskills.gateway.usage import AnthropicMeter, OpenAIMeter, _Meter
+from ggskills.gateway.usage import AnthropicMeter, GeminiMeter, OpenAIMeter, _Meter
 from ggskills.siwc.oauth import SIWCClient, SIWCError
 from ggskills.siwc.store import ChatGPTDisconnected, get_fresh_access_token
 
 log = logging.getLogger("ggskills.gateway")
 
-UPSTREAMS = {"anthropic": "https://api.anthropic.com", "openai": "https://api.openai.com"}
+UPSTREAMS = {
+    "anthropic": "https://api.anthropic.com",
+    "openai": "https://api.openai.com",
+    "gemini": "https://generativelanguage.googleapis.com",
+}
+METERS: dict[str, type[_Meter]] = {"anthropic": AnthropicMeter, "openai": OpenAIMeter, "gemini": GeminiMeter}
+GEMINI_MODEL_PATH = r"v1(?:beta)?/models/(?P<model>[a-zA-Z0-9][a-zA-Z0-9._-]*)"
+GEMINI_MODEL_LIST = re.compile(r"v1(?:beta)?/models")
+GEMINI_MODEL_INFO = re.compile(GEMINI_MODEL_PATH)
+GEMINI_INFERENCE = re.compile(GEMINI_MODEL_PATH + r":(?:streamGenerateContent|generateContent|countTokens)")
 # Request headers never forwarded: host/length are recomputed; the battle credential is replaced.
 DROP_REQUEST = {"host", "content-length", "x-api-key", "authorization", "accept-encoding", "connection"}
 DROP_RESPONSE = {"content-length", "transfer-encoding", "connection", "content-encoding"}
@@ -40,6 +49,7 @@ ALLOWED_ROUTES: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
         ("GET", re.compile(r"v1/models")),
         ("GET", re.compile(r"v1/models/[^/]+")),
     ),
+    "gemini": (("POST", GEMINI_INFERENCE), ("GET", GEMINI_MODEL_LIST), ("GET", GEMINI_MODEL_INFO)),
     "openai": (
         ("POST", re.compile(r"v1/responses")),
         ("GET", re.compile(r"v1/models")),
@@ -47,7 +57,7 @@ ALLOWED_ROUTES: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
     ),
 }
 # Could redirect the real key's spend to another account.
-DROP_REQUEST |= {"openai-organization", "openai-project"}
+DROP_REQUEST |= {"openai-organization", "openai-project", "x-goog-api-key", "x-goog-user-project"}
 MAX_JSON_BODY = 16 * 1024 * 1024
 PLAN_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
 
@@ -55,6 +65,8 @@ PLAN_LIMIT_CODE = "subscription_sharing_usage_limit_exceeded"
 def extract_token(provider: str, headers: Mapping[str, str]) -> str:
     if provider == "anthropic":
         return headers.get("x-api-key", "")
+    if provider == "gemini":
+        return headers.get("x-goog-api-key", "")
     auth = headers.get("authorization", "")
     return auth[7:] if auth.lower().startswith("bearer ") else ""
 
@@ -63,6 +75,8 @@ def corridor_auth_headers(provider: str, settings: Settings) -> dict[str, str]:
     """Returns Corridor credentials for an application-billed battle."""
     if provider == "anthropic":
         return {"x-api-key": settings.anthropic_api_key}
+    if provider == "gemini":
+        return {"x-goog-api-key": settings.gemini_api_key}
     return {"authorization": f"Bearer {settings.openai_api_key}"}
 
 
@@ -122,6 +136,16 @@ def create_gateway_app(
                 )
         except TokenRejected as e:
             return JSONResponse({"error": str(e)}, status_code=e.status)
+
+        if (provider == "gemini") != (battle.harness == "gemini"):
+            return JSONResponse({"error": "invalid billing provider"}, status_code=403)
+        if provider == "gemini":
+            model_route = GEMINI_INFERENCE.fullmatch(path) or GEMINI_MODEL_INFO.fullmatch(path)
+            if model_route is not None and model_route["model"] != battle.model_id:
+                return JSONResponse({"error": "invalid battle model"}, status_code=403)
+            if not settings.gemini_api_key:
+                await record(token_hash, None, True)
+                return JSONResponse({"error": "Gemini API key is not configured"}, status_code=503)
 
         if chatgpt and provider != "openai":
             return JSONResponse({"error": "invalid billing provider"}, status_code=403)
@@ -187,7 +211,11 @@ def create_gateway_app(
         upstream_req = client.build_request(
             request.method,
             f"{UPSTREAMS[provider]}/{path}",
-            params=request.query_params,
+            params=[
+                (key, value)
+                for key, value in request.query_params.multi_items()
+                if provider != "gemini" or key.lower() != "key"
+            ],
             headers=headers,
             content=body,
         )
@@ -201,14 +229,16 @@ def create_gateway_app(
             await record(token_hash, None, True)
             return JSONResponse({"error": "upstream error"}, status_code=502)
 
-        meter: _Meter = AnthropicMeter() if provider == "anthropic" else OpenAIMeter()
+        meter = METERS[provider]()
         is_sse = "text/event-stream" in upstream.headers.get("content-type", "")
 
         async def body_iter() -> AsyncIterator[bytes]:
             json_buf = bytearray()
             reported_limit = False
             reported_failure = False
-            failed = chatgpt and upstream.status_code >= 400
+            failed = (chatgpt and upstream.status_code >= 400) or (
+                provider == "gemini" and upstream.status_code in (400, 401, 403, 429)
+            )
             try:
                 async for chunk in upstream.aiter_raw():
                     if is_sse:

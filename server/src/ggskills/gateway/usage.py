@@ -88,3 +88,20 @@ class OpenAIMeter(_Meter):
         self.input_tokens = total_in - cached
         self.cache_read_tokens = cached
         self.output_tokens = usage.get("output_tokens") or usage.get("completion_tokens") or 0
+
+
+class GeminiMeter(_Meter):
+    """Gemini usage is cumulative per response, with separately billed thinking and cache reads."""
+
+    def _event(self, data: dict[str, Any]) -> None:
+        self._body(data)
+
+    def _body(self, data: dict[str, Any]) -> None:
+        usage = data.get("usageMetadata")
+        if not isinstance(usage, dict):
+            return
+        prompt = usage.get("promptTokenCount") or 0
+        cached = min(usage.get("cachedContentTokenCount") or 0, prompt)
+        self.input_tokens = prompt - cached + (usage.get("toolUsePromptTokenCount") or 0)
+        self.cache_read_tokens = cached
+        self.output_tokens = (usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0)

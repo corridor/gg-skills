@@ -1,0 +1,53 @@
+#!/usr/bin/env node
+// Gemini CLI permits an HTTP API override on loopback. Relay it to the private Docker gateway.
+import { spawn } from "node:child_process";
+import http from "node:http";
+import https from "node:https";
+
+const gateway = new URL(process.env.GGSKILLS_GEMINI_GATEWAY);
+const transport = gateway.protocol === "https:" ? https : http;
+const base = gateway.pathname.replace(/\/$/, "");
+
+const server = http.createServer((incoming, outgoing) => {
+  const { host, connection, ...headers } = incoming.headers;
+  const upstream = transport.request(
+    {
+      hostname: gateway.hostname,
+      port: gateway.port,
+      path: base + incoming.url,
+      method: incoming.method,
+      headers,
+    },
+    (response) => {
+      outgoing.writeHead(response.statusCode, response.headers);
+      response.on("error", () => outgoing.destroy());
+      response.pipe(outgoing);
+    },
+  );
+  upstream.on("error", () => {
+    if (outgoing.headersSent) {
+      outgoing.destroy();
+    } else {
+      outgoing.writeHead(502).end("Gemini gateway unavailable");
+    }
+  });
+  outgoing.on("close", () => upstream.destroy());
+  incoming.pipe(upstream);
+});
+
+server.listen(0, "127.0.0.1", () => {
+  const child = spawn("gemini", process.argv.slice(2), {
+    env: {
+      ...process.env,
+      GEMINI_CLI_SYSTEM_SETTINGS_PATH: "/usr/local/etc/ggskills/gemini-settings.json",
+      GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    },
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  child.on("error", (error) => console.error(error.message));
+  child.on("close", (code) => {
+    process.exitCode = code ?? 1;
+    server.close();
+    server.closeAllConnections();
+  });
+});

@@ -11,7 +11,7 @@ cp .env.example .env
 openssl rand -hex 32
 ```
 
-Set `GGSKILLS_SECRET_KEY` in `.env` to the generated value. Set `GGSKILLS_ANTHROPIC_API_KEY` for Claude Code and task screening. To offer Codex, also set `GGSKILLS_OPENAI_API_KEY` and give `GGSKILLS_CODEX_MODELS` a JSON array of models your API key can access.
+Set `GGSKILLS_SECRET_KEY` in `.env` to the generated value. Set `GGSKILLS_ANTHROPIC_API_KEY` for Claude Code and task screening. To offer Codex, also set `GGSKILLS_OPENAI_API_KEY` and give `GGSKILLS_CODEX_MODELS` a JSON array of models your API key can access. Set `GGSKILLS_GEMINI_API_KEY` to enable Gemini CLI with Gemini 3.8 Flash and Gemini 3.5 Flash-Lite. You can change the model list with `GGSKILLS_GEMINI_MODELS`. An Anthropic key is optional when you run Gemini locally. Task screening uses Anthropic when configured.
 
 ```sh
 docker build -t ggskills-sandbox:dev sandbox
@@ -54,13 +54,13 @@ flowchart LR
     Worker --> B[Baseline sandbox]
     A --> Gateway
     B --> Gateway
-    Gateway --> Providers[Anthropic and OpenAI]
+    Gateway --> Providers[Anthropic, OpenAI, and Gemini]
     Gateway --> Postgres
     Worker --> Files[Shared file volume]
     API --> Files
 ```
 
-The worker starts both agent CLIs with short-lived gateway credentials. The gateway meters usage and supplies provider credentials. Sandbox containers use an internal Docker network. This local stack runs a single worker and mounts the Docker socket into it.
+The worker starts both agent CLIs with short-lived gateway credentials. The gateway meters usage and supplies provider credentials for Anthropic, OpenAI, and Google Gemini. Sandbox containers use an internal Docker network. This local stack runs a single worker and mounts the Docker socket into it.
 
 Sign in with ChatGPT is off by default. A hosted integration needs OpenAI approval and partner configuration before a visitor can use their ChatGPT plan for Codex battles. See [Sign in with ChatGPT notes](docs/siwc-notes.md).
 
