@@ -1,11 +1,15 @@
-"""Runs a battle's first turn: the same CLI in two sandboxes, the skill installed on one side only."""
+"""Runs a battle's turns: the same CLI in two sandboxes, the skill installed on one side only.
+
+After a first turn that ends `ready`, the sandboxes stay in a SandboxRegistry so follow-up messages can resume both
+sessions; the registry's reaper shuts idle or old ones down.
+"""
 
 import asyncio
 import logging
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from sqlalchemy import null, select, update
@@ -31,6 +35,71 @@ CLOSE_TIMEOUT_S = 30.0
 FailureReason = Literal["timeout", "token_cap", "crashed", "infra"]
 
 
+class SandboxRegistry:
+    """The sandboxes of `ready` battles, kept between turns. Lives in the worker process that ran the first turn."""
+
+    def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+        self._sessionmaker = sessionmaker
+        self._boxes: dict[uuid.UUID, tuple[Sandbox, Sandbox]] = {}
+
+    def put(self, battle_id: uuid.UUID, a: Sandbox, b: Sandbox) -> None:
+        self._boxes[battle_id] = (a, b)
+
+    def get(self, battle_id: uuid.UUID) -> tuple[Sandbox, Sandbox] | None:
+        return self._boxes.get(battle_id)
+
+    def battle_ids(self) -> list[uuid.UUID]:
+        return list(self._boxes)
+
+    async def close(self, battle_id: uuid.UUID) -> None:
+        """Shuts the battle's sandboxes down and records it; follow-ups then stop. Idempotent."""
+        boxes = self._boxes.pop(battle_id, None)
+        try:
+            async with self._sessionmaker() as session:
+                await session.execute(
+                    update(Battle)
+                    .where(Battle.id == battle_id, Battle.sandboxes_closed_at.is_(None))
+                    .values(sandboxes_closed_at=datetime.now(UTC))
+                )
+                await session.commit()
+        except Exception:
+            log.exception("battle %s: recording the sandboxes as closed failed", battle_id)
+        if boxes is not None:
+            await asyncio.gather(*(_close(battle_id, side, box) for side, box in zip(SIDES, boxes, strict=True)))
+
+    async def close_all(self) -> None:
+        for battle_id in self.battle_ids():
+            await self.close(battle_id)
+
+    async def reap(self, now: datetime, idle_s: float, max_s: float) -> list[uuid.UUID]:
+        """Closes the sandboxes of battles idle for `idle_s` or started more than `max_s` ago, and of battles that are
+        no longer waiting for a follow-up. A battle mid-turn is left alone (the turn timeout bounds it). The battle
+        itself is never voided: it stays votable."""
+        if not self._boxes:
+            return []
+        async with self._sessionmaker() as session:
+            battles = {
+                b.id: b for b in (await session.scalars(select(Battle).where(Battle.id.in_(self.battle_ids())))).all()
+            }
+        idle, too_old = timedelta(seconds=idle_s), timedelta(seconds=max_s)
+        doomed: list[uuid.UUID] = []
+        for battle_id in self.battle_ids():
+            battle = battles.get(battle_id)
+            if battle is not None and battle.status == "running":
+                continue
+            if battle is None or battle.status != "ready" or battle.vote is not None:
+                doomed.append(battle_id)
+                continue
+            last = battle.last_activity_at or battle.finished_at or battle.started_at
+            if (last is not None and now - last >= idle) or (
+                battle.started_at is not None and now - battle.started_at >= too_old
+            ):
+                doomed.append(battle_id)
+        for battle_id in doomed:
+            await self.close(battle_id)
+        return doomed
+
+
 @dataclass
 class RunnerDeps:
     sessionmaker: async_sessionmaker[AsyncSession]
@@ -38,6 +107,8 @@ class RunnerDeps:
     harnesses: Mapping[str, Harness]
     files: FileStore
     settings: Settings
+    # where `ready` battles keep their sandboxes for follow-ups; without one they are closed after each turn
+    registry: SandboxRegistry | None = None
 
 
 @dataclass(frozen=True)
@@ -83,8 +154,21 @@ async def run_first_turn(battle_id: uuid.UUID, deps: RunnerDeps) -> None:
         await asyncio.shield(_finish(battle_id, deps, sandboxes, fields or _void("both", "infra")))
 
 
+async def run_followup(battle_id: uuid.UUID, message: str, deps: RunnerDeps) -> None:
+    """Sends `message` to both sides by resuming their sessions; the API has already set the battle `running` and
+    advanced its turn. The same failure rules as the first turn apply."""
+    held = deps.registry.get(battle_id) if deps.registry is not None else None
+    sandboxes: dict[Side, Sandbox] = dict(zip(SIDES, held, strict=True)) if held is not None else {}
+    fields: dict[str, Any] | None = None
+    try:
+        fields = await _followup(battle_id, message, deps, sandboxes)
+    except Exception:
+        log.exception("battle %s: follow-up crashed; voiding it", battle_id)
+    finally:
+        await asyncio.shield(_finish(battle_id, deps, sandboxes, fields or _void("both", "infra")))
+
+
 async def _first_turn(battle_id: uuid.UUID, deps: RunnerDeps, sandboxes: dict[Side, Sandbox]) -> dict[str, Any]:
-    settings = deps.settings
     plan = await _load(battle_id, deps)
 
     created = await asyncio.gather(deps.provider.create(), deps.provider.create(), return_exceptions=True)
@@ -109,7 +193,51 @@ async def _first_turn(battle_id: uuid.UUID, deps: RunnerDeps, sandboxes: dict[Si
         return _void(plan.skill_side, "infra")
 
     # one token per side, each with its own cap, so one side's spending can't starve or blame the other
+    argvs = {side: plan.harness.first_turn_argv(plan.task, _skill_for(side, plan), plan.model_id) for side in SIDES}
+    return await _play_turn(battle_id, deps, sandboxes, plan, argvs, FIRST_TURN, earlier=None)
+
+
+async def _followup(
+    battle_id: uuid.UUID, message: str, deps: RunnerDeps, sandboxes: dict[Side, Sandbox]
+) -> dict[str, Any]:
+    plan = await _load(battle_id, deps)
     async with deps.sessionmaker() as session:
+        battle = await session.get_one(Battle, battle_id)
+        turn, sessions = battle.turn, dict(battle.sessions)
+        earlier = {
+            "skill_loaded": bool(battle.skill_loaded),
+            "sessions": sessions,
+            "harness_versions": dict(battle.harness_versions),
+        }
+    if set(sandboxes) != set(SIDES) or not all(sessions.get(side) for side in SIDES):
+        log.warning("battle %s: follow-up can't run, its sandboxes or sessions are gone", battle_id)
+        # nothing ran, so nothing changes about the battle except that follow-ups are over; it stays votable
+        return {"status": "ready", "sandboxes_closed_at": datetime.now(UTC)}
+    argvs = {side: plan.harness.resume_argv(sessions[side], message, plan.model_id) for side in SIDES}
+    return await _play_turn(battle_id, deps, sandboxes, plan, argvs, turn, earlier=earlier)
+
+
+def _skill_for(side: Side, plan: _Plan) -> str | None:
+    return plan.skill_name if side == plan.skill_side else None
+
+
+async def _play_turn(
+    battle_id: uuid.UUID,
+    deps: RunnerDeps,
+    sandboxes: Mapping[Side, Sandbox],
+    plan: _Plan,
+    argvs: Mapping[Side, list[str]],
+    turn: int,
+    *,
+    earlier: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Runs one turn on both sides and works out the battle's outcome; `earlier` carries what previous turns found."""
+    settings = deps.settings
+    async with deps.sessionmaker() as session:
+        # A side is judged on this turn's upstream errors, so a provider blip on an earlier turn doesn't explain a
+        # crash now; the token cap is over the whole battle.
+        before = {side: await side_usage(session, battle_id, side) for side in SIDES}
+        # fresh tokens every turn, one per side with its own cap, so one side's spending can't starve or blame the other
         tokens = {
             side: await issue_token(
                 session, battle_id, side, ttl_s=settings.battle_max_s, token_cap=settings.per_side_token_cap
@@ -120,10 +248,15 @@ async def _first_turn(battle_id: uuid.UUID, deps: RunnerDeps, sandboxes: dict[Si
 
     async with asyncio.TaskGroup() as tg:
         tasks = {
-            side: tg.create_task(_run_side(battle_id, side, sandboxes[side], plan, tokens[side], deps))
+            side: tg.create_task(
+                _run_side(battle_id, side, sandboxes[side], plan, argvs[side], tokens[side], turn, deps)
+            )
             for side in SIDES
         }
     runs = {side: task.result() for side, task in tasks.items()}
+    async with deps.sessionmaker() as session:
+        await revoke_tokens(session, battle_id)
+        await session.commit()
 
     async with asyncio.TaskGroup() as tg:
         collecting = {side: tg.create_task(_collect_side(battle_id, side, sandboxes[side], deps)) for side in SIDES}
@@ -131,12 +264,21 @@ async def _first_turn(battle_id: uuid.UUID, deps: RunnerDeps, sandboxes: dict[Si
 
     # Usage is read only now: the gateway commits a request's usage when its stream ends, which can trail the CLI.
     async with deps.sessionmaker() as session:
-        usages = {side: await side_usage(session, battle_id, side) for side in SIDES}
+        after = {side: await side_usage(session, battle_id, side) for side in SIDES}
         rows = (
             await session.scalars(
                 select(BattleEvent).where(BattleEvent.battle_id == battle_id).order_by(BattleEvent.id)
             )
         ).all()
+    usages = {
+        side: Usage(
+            input_tokens=after[side].input_tokens,
+            output_tokens=after[side].output_tokens,
+            upstream_errors=after[side].upstream_errors - before[side].upstream_errors,
+            cache_read_tokens=after[side].cache_read_tokens,
+        )
+        for side in SIDES
+    }
 
     outcomes: dict[Side, SideOutcome] = {}
     for side in SIDES:
@@ -144,10 +286,14 @@ async def _first_turn(battle_id: uuid.UUID, deps: RunnerDeps, sandboxes: dict[Si
         outcomes[side] = "infra_failed" if collected[side] is None else _side_outcome(runs[side], usages[side])
 
     outcome = classify_outcome(outcomes["a"], outcomes["b"], plan.skill_side)
-    skill_loaded = runs[plan.skill_side].skill_loaded
+    skill_loaded = runs[plan.skill_side].skill_loaded or bool(earlier and earlier["skill_loaded"])
     leaked = name_leaked(rows, plan.skill_name) or any(
         name_leaked((), plan.skill_name, files) for files in collected.values() if files is not None
     )
+    sessions = dict(earlier["sessions"]) if earlier else {}
+    sessions.update({side: run.session_id for side, run in runs.items() if run.session_id is not None})
+    versions = dict(earlier["harness_versions"]) if earlier else {}
+    versions.update({side: run.version for side, run in runs.items() if run.version is not None})
     return {
         "status": outcome.status,
         "result": outcome.result,
@@ -155,8 +301,8 @@ async def _first_turn(battle_id: uuid.UUID, deps: RunnerDeps, sandboxes: dict[Si
         "counted": outcome.status == "auto" and skill_loaded,
         "skill_loaded": skill_loaded,
         "name_leaked": leaked,
-        "sessions": {side: run.session_id for side, run in runs.items() if run.session_id is not None},
-        "harness_versions": {side: run.version for side, run in runs.items() if run.version is not None},
+        "sessions": sessions,
+        "harness_versions": versions,
         "failure": _failure(outcomes, runs, usages, settings.per_side_token_cap, plan.skill_side),
     }
 
@@ -186,11 +332,12 @@ async def _run_side(
     side: Side,
     sandbox: Sandbox,
     plan: _Plan,
+    argv: list[str],
     token: str,
+    turn: int,
     deps: RunnerDeps,
 ) -> _SideRun:
-    skill_name = plan.skill_name if side == plan.skill_side else None
-    argv = plan.harness.first_turn_argv(plan.task, skill_name, plan.model_id)
+    skill_name = _skill_for(side, plan)
     env = plan.harness.env(deps.settings.gateway_internal_url, token)
     run = _SideRun()
     # one session per side: the two sides run concurrently and must not share one
@@ -212,7 +359,7 @@ async def _run_side(
                     BattleEvent(
                         battle_id=battle_id,
                         side=side,
-                        turn=FIRST_TURN,
+                        turn=turn,
                         kind=event.kind,
                         payload=event.payload,
                         hidden_before_vote=event.hidden_before_vote,
@@ -305,7 +452,8 @@ async def _collect_side(
         rows.append(BattleFile(battle_id=battle_id, side=side, path=path, size=len(data), storage_key=key))
     if rows:
         async with deps.sessionmaker() as session:
-            session.add_all(rows)
+            for row in rows:
+                await session.merge(row)  # a later turn may rewrite a file an earlier turn made
             await session.commit()
     return stored
 
@@ -323,9 +471,12 @@ def _void(side: Side | Literal["both"], reason: FailureReason) -> dict[str, Any]
 async def _finish(
     battle_id: uuid.UUID, deps: RunnerDeps, sandboxes: Mapping[Side, Sandbox], fields: dict[str, Any]
 ) -> None:
-    """Revokes the tokens, saves the outcome, then closes the sandboxes; each step runs even if another fails.
+    """Revokes the tokens, saves the outcome, then keeps or closes the sandboxes; each step runs even if another
+    fails.
 
-    The outcome is saved before closing so that a hung close can't leave the battle running.
+    The outcome is saved before closing so that a hung close can't leave the battle running. It is saved only while
+    the battle is still `running`, so a battle changed meanwhile is never overwritten. The sandboxes are kept for
+    follow-ups only when the battle is now `ready`, a registry exists and both sandboxes are there.
     """
     try:
         async with deps.sessionmaker() as session:
@@ -334,16 +485,40 @@ async def _finish(
     except Exception:
         log.exception("battle %s: revoking the gateway tokens failed", battle_id)
 
-    values = {**fields, "finished_at": datetime.now(UTC)}
-    if values["failure"] is None:
+    keep = (
+        fields["status"] == "ready"
+        and deps.registry is not None
+        and set(sandboxes) == set(SIDES)
+        and "sandboxes_closed_at" not in fields
+    )
+    now = datetime.now(UTC)
+    values = {**fields, "finished_at": now}
+    if not keep:
+        values.setdefault("sandboxes_closed_at", now)
+    if "failure" in values and values["failure"] is None:
         values["failure"] = null()  # SQL NULL, not a JSON null
+    saved = False
     try:
         async with deps.sessionmaker() as session:
-            await session.execute(update(Battle).where(Battle.id == battle_id).values(**values))
+            saved_id = await session.scalar(
+                update(Battle)
+                .where(Battle.id == battle_id, Battle.status == "running")
+                .values(**values)
+                .returning(Battle.id)
+            )
             await session.commit()
+        saved = saved_id is not None
+        if not saved:
+            log.warning("battle %s: changed while running; its outcome was not saved", battle_id)
     except Exception:
         log.exception("battle %s: saving the outcome failed", battle_id)
 
+    if keep and saved and deps.registry is not None:
+        deps.registry.put(battle_id, sandboxes["a"], sandboxes["b"])
+        return
+    if deps.registry is not None and deps.registry.get(battle_id) is not None:
+        await deps.registry.close(battle_id)  # also records sandboxes_closed_at
+        return
     await asyncio.gather(*(_close(battle_id, side, box) for side, box in sandboxes.items()))
 
 
