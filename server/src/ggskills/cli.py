@@ -1,5 +1,6 @@
 import asyncio
 import json
+import uuid
 from pathlib import Path
 from typing import Annotated
 
@@ -12,7 +13,7 @@ from ggskills.catalog.corpus import read_corpus
 from ggskills.catalog.github import GitHub, get_token
 from ggskills.catalog.importer import backfill_categories, import_skills
 from ggskills.config import Settings
-from ggskills.db.models import Skill, SkillVersion
+from ggskills.db.models import Battle, Skill, SkillVersion
 from ggskills.db.session import make_engine, make_sessionmaker
 
 app = typer.Typer(no_args_is_help=True)
@@ -20,6 +21,8 @@ catalog = typer.Typer(no_args_is_help=True, help="Skill catalog commands.")
 app.add_typer(catalog, name="catalog")
 sandbox = typer.Typer(no_args_is_help=True, help="Sandbox commands.")
 app.add_typer(sandbox, name="sandbox")
+battle = typer.Typer(no_args_is_help=True, help="Battle admin commands.")
+app.add_typer(battle, name="battle")
 
 SEED_PATH = Path(__file__).resolve().parents[3] / "data" / "seed-skills.json"
 
@@ -38,6 +41,70 @@ def gateway_cmd(port: Annotated[int, typer.Option("--port")] = 8081) -> None:
     settings = Settings()
     sessionmaker = make_sessionmaker(make_engine(settings.database_url))
     uvicorn.run(create_gateway_app(settings, sessionmaker), host="0.0.0.0", port=port)
+
+
+@app.command("api")
+def api_cmd(port: Annotated[int, typer.Option("--port")] = 8080) -> None:
+    """Run the web API: sign-in, battles and their live stream, voting, file previews, catalog, leaderboard."""
+    import logging
+
+    import uvicorn
+
+    from ggskills.api.app import create_app
+    from ggskills.api.auth import GitHubOAuthClient
+    from ggskills.battles.files import LocalFileStore
+    from ggskills.moderation import AllowAllModerator, ClaudeModerator, Moderator
+
+    logging.basicConfig(level=logging.INFO)
+    log = logging.getLogger("ggskills.api")
+    settings = Settings()
+    moderator: Moderator
+    if settings.anthropic_api_key:
+        moderator = ClaudeModerator(anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key))
+    else:
+        log.warning("GGSKILLS_ANTHROPIC_API_KEY is not set: tasks are NOT moderated")
+        moderator = AllowAllModerator()
+    if not settings.github_client_id:
+        log.warning("GGSKILLS_GITHUB_CLIENT_ID is not set: GitHub sign-in will not work")
+    github = GitHubOAuthClient(
+        settings.github_client_id,
+        settings.github_client_secret,
+        redirect_uri=f"{settings.public_url.rstrip('/')}/auth/github/callback",
+    )
+    api = create_app(
+        settings,
+        make_sessionmaker(make_engine(settings.database_url)),
+        moderator,
+        LocalFileStore(Path(settings.files_dir)),
+        github,
+    )
+    uvicorn.run(api, host="0.0.0.0", port=port)
+
+
+@battle.command("hide")
+def battle_hide_cmd(battle_id: str) -> None:
+    """Hide a battle: its page, stream and files 404 for everyone but its owner, and it leaves the leaderboard."""
+    try:
+        parsed = uuid.UUID(battle_id)
+    except ValueError:
+        raise typer.BadParameter(f"not a battle id: {battle_id}") from None
+
+    async def run() -> bool:
+        engine = make_engine(Settings().database_url)
+        try:
+            async with make_sessionmaker(engine)() as session:
+                row = await session.get(Battle, parsed)
+                if row is None:
+                    return False
+                row.hidden = True
+                await session.commit()
+                return True
+        finally:
+            await engine.dispose()
+
+    if not asyncio.run(run()):
+        raise typer.BadParameter(f"no such battle: {battle_id}")
+    typer.echo(f"hidden {battle_id}")
 
 
 @app.command("worker")

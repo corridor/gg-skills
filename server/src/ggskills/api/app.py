@@ -1,0 +1,50 @@
+"""The web API: serves /api/* and /auth/* only (the web app is separate)."""
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.middleware.sessions import SessionMiddleware
+
+from ggskills.api import auth, battles, catalog
+from ggskills.api.auth import GitHubOAuth, Sessionmaker
+from ggskills.battles.files import FileStore
+from ggskills.config import Settings
+from ggskills.harness.registry import harnesses
+from ggskills.moderation import Moderator
+
+MIN_SECRET_KEY_CHARS = 32
+SESSION_COOKIE = "ggs"
+
+
+def create_app(
+    settings: Settings,
+    sessionmaker: Sessionmaker,
+    moderator: Moderator,
+    files: FileStore,
+    github_oauth: GitHubOAuth,
+) -> FastAPI:
+    if len(settings.secret_key) < MIN_SECRET_KEY_CHARS:
+        raise ValueError(
+            f"GGSKILLS_SECRET_KEY must be at least {MIN_SECRET_KEY_CHARS} characters: it signs the session cookie"
+        )
+    registry = harnesses(settings)
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=settings.secret_key,
+        session_cookie=SESSION_COOKIE,
+        same_site="lax",
+        https_only=settings.public_url.startswith("https://"),
+    )
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # 422 is kept for moderation rejections; a malformed request is a 400
+        fields = sorted({".".join(str(part) for part in error.get("loc", ())) for error in exc.errors()})
+        return JSONResponse({"error": "invalid_request", "fields": fields}, status_code=400)
+
+    app.include_router(auth.router(settings, sessionmaker, github_oauth))
+    app.include_router(catalog.router(sessionmaker, registry))
+    app.include_router(battles.router(settings, sessionmaker, moderator, files, registry))
+    return app
