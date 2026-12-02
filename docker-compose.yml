@@ -1,3 +1,15 @@
+x-server: &server
+  image: ggskills-server:dev
+  build: ./server
+  env_file:
+    - path: ${GGSKILLS_ENV_FILE:-.env}
+      required: false
+  environment:
+    GGSKILLS_DATABASE_URL: postgresql+asyncpg://ggskills:ggskills@db:5432/ggskills
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+
 services:
   db:
     image: postgres:17
@@ -6,9 +18,75 @@ services:
       POSTGRES_PASSWORD: ggskills
       POSTGRES_DB: ggskills
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${GGSKILLS_DB_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ggskills -d ggskills"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  migrate:
+    <<: *server
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *server
+    command: ["ggskills", "api"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/api/options', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    environment:
+      GGSKILLS_DATABASE_URL: postgresql+asyncpg://ggskills:ggskills@db:5432/ggskills
+      GGSKILLS_DEV_LOGIN: ${GGSKILLS_DEV_LOGIN:-true}
+      GGSKILLS_FILES_DIR: /data/files
+    volumes:
+      - files:/data/files
+
+  worker:
+    <<: *server
+    command: ["ggskills", "worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      gateway:
+        condition: service_healthy
+    environment:
+      GGSKILLS_DATABASE_URL: postgresql+asyncpg://ggskills:ggskills@db:5432/ggskills
+      GGSKILLS_FILES_DIR: /data/files
+      GGSKILLS_SANDBOX_NETWORK: ggskills_sandbox
+    volumes:
+      - files:/data/files
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  gateway:
+    <<: *server
+    command: ["ggskills", "gateway"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8081/healthz', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    networks:
+      - default
+      - sandbox
+
+  web:
+    build: ./web
+    command: ["pnpm", "dev", "--host", "0.0.0.0"]
+    environment:
+      GGSKILLS_API_PROXY: http://api:8080
+    ports:
+      - "127.0.0.1:${GGSKILLS_WEB_PORT:-5173}:5173"
+    depends_on:
+      api:
+        condition: service_healthy
 
 networks:
   sandbox:
@@ -18,3 +96,4 @@ networks:
 
 volumes:
   pgdata:
+  files:
