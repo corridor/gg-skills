@@ -1,0 +1,148 @@
+export type Me = { login: string; consented: boolean };
+
+export type Harness = { id: string; label: string; models: string[] };
+export type Options = { harnesses: Harness[] };
+
+export type Skill = {
+  id: string;
+  name: string;
+  repo: string;
+  license: string | null;
+  category: string | null;
+  description: string | null;
+  example_tasks: string[];
+};
+
+export type BattleSummary = { id: string; title: string; created_at: string };
+
+export type BattleEvent = {
+  id: number;
+  side: "a" | "b";
+  turn: number;
+  kind: string;
+  payload: Record<string, unknown>;
+};
+
+export type BattleStatus = "queued" | "running" | "ready" | "voted" | "void" | "auto" | (string & {});
+export type Side = "a" | "b";
+export type Choice = "a" | "b" | "tie" | "bad";
+
+export type Battle = {
+  id: string;
+  status: BattleStatus;
+  queue_position: number;
+  skill: { id: string; name: string; repo: string };
+  harness: string;
+  harness_label: string;
+  model: string;
+  task: string;
+  turn: number;
+  max_turns: number;
+  is_owner: boolean;
+  can_vote: boolean;
+  events: BattleEvent[];
+  files: { a: string[]; b: string[] };
+  failure_side: Side | null;
+  failure_reason: string | null;
+  vote: Choice | null;
+  reveal: { skill_side: Side; skill_loaded: boolean; outcome: string | null } | null;
+};
+
+export type StreamStatus = { status: BattleStatus; queue_position: number };
+
+export type RankedEntry = {
+  name: string;
+  repo: string;
+  rate: number;
+  low: number;
+  high: number;
+  results: number;
+  verdict: string;
+};
+export type ProvisionalEntry = { name: string; repo: string; results: number; needed: number };
+export type Leaderboard = { ranked: RankedEntry[]; provisional: ProvisionalEntry[] };
+
+export type NewBattle = { skill_id: string; harness: string; model: string; task: string };
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+
+  constructor(status: number, body: unknown) {
+    super(`API error ${status}`);
+    this.name = "ApiError";
+    this.status = status;
+    this.body = body;
+  }
+
+  /** The API's machine-readable error code, e.g. "consent_required". */
+  get code(): string | undefined {
+    const b = this.body;
+    return typeof b === "object" && b !== null && "error" in b && typeof b.error === "string"
+      ? b.error
+      : undefined;
+  }
+
+  /** The moderation reason, when this is a 422 moderation error. */
+  get reason(): string | undefined {
+    const b = this.body;
+    return typeof b === "object" && b !== null && "reason" in b && typeof b.reason === "string"
+      ? b.reason
+      : undefined;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (init?.body) headers["Content-Type"] = "application/json";
+  const res = await fetch(path, { credentials: "same-origin", ...init, headers });
+  const text = await res.text();
+  let body: unknown;
+  try {
+    body = text ? JSON.parse(text) : undefined;
+  } catch {
+    body = text;
+  }
+  if (!res.ok) throw new ApiError(res.status, body);
+  return body as T;
+}
+
+const post = <T>(path: string, data?: unknown) =>
+  request<T>(path, { method: "POST", body: data === undefined ? undefined : JSON.stringify(data) });
+
+export const getMe = () => request<Me>("/api/me");
+export const giveConsent = () => post<void>("/api/me/consent");
+export const getOptions = () => request<Options>("/api/options");
+export const getSkills = (q = "", limit = 20) =>
+  request<Skill[]>(`/api/skills?${new URLSearchParams({ q, limit: String(limit) })}`);
+export const getLeaderboard = (harness = "", model = "") =>
+  request<Leaderboard>(`/api/leaderboard?${new URLSearchParams({ harness, model })}`);
+export const createBattle = (b: NewBattle) => post<{ id: string }>("/api/battles", b);
+export const getBattle = (id: string) => request<Battle>(`/api/battles/${encodeURIComponent(id)}`);
+export const voteBattle = (id: string, choice: Choice) =>
+  post<Battle>(`/api/battles/${encodeURIComponent(id)}/vote`, { choice });
+export const getMyBattles = () => request<BattleSummary[]>("/api/my/battles");
+export const logout = () => post<void>("/auth/logout");
+export const devLogin = (login: string) => post<Me>("/auth/dev-login", { login });
+
+export const battleFileUrl = (id: string, side: Side, path: string) =>
+  `/api/battles/${encodeURIComponent(id)}/files/${side}/${path.split("/").map(encodeURIComponent).join("/")}`;
+
+export const GITHUB_LOGIN_URL = "/auth/github/login";
+
+/** Follows a battle live. Returns a function that closes the stream. */
+export function openBattleStream(
+  id: string,
+  onEvent: (e: BattleEvent) => void,
+  onStatus: (s: StreamStatus) => void,
+): () => void {
+  const source = new EventSource(`/api/battles/${encodeURIComponent(id)}/stream`);
+  source.addEventListener("battle", (ev) => onEvent(JSON.parse((ev as MessageEvent<string>).data)));
+  source.addEventListener("status", (ev) => {
+    const status = JSON.parse((ev as MessageEvent<string>).data) as StreamStatus;
+    onStatus(status);
+    // The server ends the stream at a final status; stop EventSource from reconnecting.
+    if (["voted", "void", "auto"].includes(status.status)) source.close();
+  });
+  return () => source.close();
+}
