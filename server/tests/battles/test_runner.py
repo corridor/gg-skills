@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select
+from sqlalchemy import delete, event, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from ggskills.battles import runner
@@ -307,6 +307,38 @@ async def test_happy_path_ready(maker, seed, tmp_path):
         assert by_token_side[side].revoked is True
 
     assert box_a.closed and box_b.closed
+
+
+async def test_events_are_inserted_under_the_battle_row_lock(maker, seed, tmp_path, engine):
+    """Both sides write events at once. Each transaction must lock the battle row before its INSERT draws ids,
+    so a battle's event ids become visible in id order and the API's stream cursor (Last-Event-ID) never
+    skips an event that commits late with a lower id."""
+    locked: dict[int, bool] = {}
+    unlocked_inserts: list[str] = []
+
+    def on_execute(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("UPDATE battles"):
+            locked[id(conn)] = True
+        elif statement.startswith("INSERT INTO battle_events") and not locked.get(id(conn)):
+            unlocked_inserts.append(statement)
+
+    def on_end(conn):
+        locked.pop(id(conn), None)
+
+    battle_id = await seed(skill_side="a")
+    provider = FakeProvider([Script(side_lines("sess-a", skill=True)), Script(side_lines("sess-b"))])
+    listeners = [("before_cursor_execute", on_execute), ("commit", on_end), ("rollback", on_end)]
+    for name, fn in listeners:
+        event.listen(engine.sync_engine, name, fn)
+    try:
+        await run_first_turn(battle_id, deps_for(maker, provider, tmp_path))
+    finally:
+        for name, fn in listeners:
+            event.remove(engine.sync_engine, name, fn)
+
+    _, events, _ = await load(maker, battle_id)
+    assert len(events) == 11
+    assert unlocked_inserts == []
 
 
 async def test_skill_side_timeout_is_auto_loss(maker, seed, tmp_path):

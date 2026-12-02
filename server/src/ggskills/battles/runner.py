@@ -203,6 +203,11 @@ async def _run_side(
                     continue
                 for event in events:
                     run.note(event)
+                # Lock the battle row BEFORE inserting: the other side then can't draw event ids until this
+                # commits, so ids become visible in order and the API's stream cursor never skips one.
+                await session.execute(
+                    update(Battle).where(Battle.id == battle_id).values(last_activity_at=datetime.now(UTC))
+                )
                 session.add_all(
                     BattleEvent(
                         battle_id=battle_id,
@@ -213,9 +218,6 @@ async def _run_side(
                         hidden_before_vote=event.hidden_before_vote,
                     )
                     for event in events
-                )
-                await session.execute(
-                    update(Battle).where(Battle.id == battle_id).values(last_activity_at=datetime.now(UTC))
                 )
                 # commit as we go so the API can stream events live
                 await session.commit()
