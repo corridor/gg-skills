@@ -40,6 +40,7 @@ export type Battle = {
   max_turns: number;
   is_owner: boolean;
   can_vote: boolean;
+  can_follow_up: boolean;
   events: BattleEvent[];
   files: { a: string[]; b: string[] };
   failure_side: Side | null;
@@ -121,6 +122,8 @@ export const createBattle = (b: NewBattle) => post<{ id: string }>("/api/battles
 export const getBattle = (id: string) => request<Battle>(`/api/battles/${encodeURIComponent(id)}`);
 export const voteBattle = (id: string, choice: Choice) =>
   post<Battle>(`/api/battles/${encodeURIComponent(id)}/vote`, { choice });
+export const sendFollowUp = (id: string, text: string) =>
+  post<{ turn: number }>(`/api/battles/${encodeURIComponent(id)}/messages`, { text });
 export const getMyBattles = () => request<BattleSummary[]>("/api/my/battles");
 export const logout = () => post<void>("/auth/logout");
 export const devLogin = (login: string) => post<Me>("/auth/dev-login", { login });

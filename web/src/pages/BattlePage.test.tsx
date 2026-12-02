@@ -13,6 +13,7 @@ vi.mock("../api", async (orig) => ({
   openBattleStream: vi.fn(),
   giveConsent: vi.fn(),
   signIn: vi.fn(),
+  sendFollowUp: vi.fn(),
 }));
 
 const ev = (id: number, side: "a" | "b", kind: string, payload: Record<string, unknown>): BattleEvent => ({
@@ -36,6 +37,7 @@ const battle = (over: Partial<Battle> = {}): Battle => ({
   max_turns: 3,
   is_owner: true,
   can_vote: true,
+  can_follow_up: true,
   events: [
     ev(1, "a", "text", { text: "Alpha answer" }),
     ev(2, "b", "text", { text: "Beta answer" }),
@@ -83,7 +85,7 @@ test("shows vote row when can_vote", async () => {
   expect(screen.getByText("Claude Code · Sonnet 5.5")).toBeInTheDocument();
   expect(screen.getByText("frontend-design")).toBeInTheDocument();
   expect(screen.getByText("Build a landing page")).toBeInTheDocument();
-  expect(screen.getByPlaceholderText("Ask both a follow-up…")).toBeDisabled();
+  expect(screen.getByPlaceholderText("Ask both a follow-up…")).toBeEnabled();
   expect(screen.queryByText(/with frontend-design/)).not.toBeInTheDocument();
 });
 
@@ -93,6 +95,7 @@ test("after voting shows tags and outcome and hides vote row and follow-up box",
     battle({
       status: "voted",
       can_vote: false,
+      can_follow_up: false,
       vote: "a",
       events: [
         ev(1, "a", "skill_loaded", { skill: "frontend-design" }),
@@ -225,4 +228,25 @@ test("a 409 on vote refetches the battle", async () => {
   renderPage();
   await userEvent.click(await screen.findByRole("button", { name: "Tie" }));
   await waitFor(() => expect(api.getBattle).toHaveBeenCalledTimes(2));
+});
+
+test("the follow-up box shows only when the battle can take one", async () => {
+  vi.mocked(api.getBattle).mockResolvedValue(battle({ can_follow_up: false }));
+  renderPage();
+  expect(await screen.findByText("Which is better?")).toBeInTheDocument();
+  expect(screen.queryByPlaceholderText("Ask both a follow-up…")).not.toBeInTheDocument();
+});
+
+test("a sent follow-up refetches and both answers show they're working on the new turn", async () => {
+  vi.mocked(api.getBattle)
+    .mockResolvedValueOnce(battle())
+    .mockResolvedValue(battle({ status: "running", turn: 2, can_vote: false, can_follow_up: false }));
+  vi.mocked(api.sendFollowUp).mockResolvedValue({ turn: 2 });
+  renderPage();
+  await userEvent.type(await screen.findByPlaceholderText("Ask both a follow-up…"), "Add a footer");
+  await userEvent.click(screen.getByRole("button", { name: "Send to both" }));
+  expect(api.sendFollowUp).toHaveBeenCalledWith("b1", "Add a footer");
+  // turn 1's "done" events don't count for turn 2
+  await waitFor(() => expect(screen.getAllByText("Working…")).toHaveLength(2));
+  expect(screen.queryByText("Which is better?")).not.toBeInTheDocument();
 });

@@ -30,6 +30,8 @@ const VOTE_LABELS: Record<Choice, string> = {
 
 const sideEvents = (events: BattleEvent[], side: Side) => events.filter((e) => e.side === side);
 const finished = (events: BattleEvent[]) => events.some((e) => e.kind === "done" || e.kind === "error");
+// a follow-up turn is still working even though the earlier turns finished
+const currentTurn = (b: Battle) => b.events.filter((e) => e.turn === b.turn);
 
 export function BattlePage() {
   const { id = "" } = useParams();
@@ -181,7 +183,7 @@ export function BattlePage() {
       files={battle.files[side]}
       tag={tagFor(side)}
       failed={battle.status === "auto" && battle.failure_side === side}
-      working={running && !finished(sideEvents(battle.events, side))}
+      working={running && !finished(sideEvents(currentTurn(battle), side))}
     />
   );
   const other = reveal ? (reveal.skill_side === "a" ? "B" : "A") : "";
@@ -248,7 +250,9 @@ export function BattlePage() {
           </p>
         )}
       </div>
-      {battle.can_vote && battle.turn < battle.max_turns && <FollowUpBox />}
+      {battle.can_follow_up && (
+        <FollowUpBox battleId={id} onSent={() => void refetch()} onConflict={() => void refetch()} />
+      )}
       {consent && <ConsentDialog busy={rerunning} onAgree={agree} onCancel={() => setConsent(false)} />}
     </div>
   );
