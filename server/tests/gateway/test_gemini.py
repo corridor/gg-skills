@@ -10,15 +10,15 @@ from ggskills.gateway.tokens import battle_usage, issue_token
 from tests.gateway.helpers import make_battle, shared_sessionmaker
 
 pytestmark = pytest.mark.docker
-MODEL = "gemini-3.8-flash"
-PATH = f"/gemini/v1beta/models/{MODEL}:streamGenerateContent"
 
 
-async def test_gemini_uses_only_the_providers_key_and_records_stream_usage(db_session):
+@pytest.mark.parametrize("model", ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"])
+async def test_gemini_uses_only_the_providers_key_and_records_stream_usage(db_session, model):
+    path = f"/gemini/v1beta/models/{model}:streamGenerateContent"
     battle_id = await make_battle(db_session)
     battle = await db_session.get_one(Battle, battle_id)
     battle.harness = "gemini"
-    battle.model_id = MODEL
+    battle.model_id = model
     token = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=2000)
 
     usage = {
@@ -44,9 +44,9 @@ async def test_gemini_uses_only_the_providers_key_and_records_stream_usage(db_se
     )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as client:
         headers = {"x-goog-api-key": token, "authorization": "Bearer extra", "x-goog-user-project": "untrusted"}
-        result = await client.post(f"{PATH}?alt=sse&key=untrusted", headers=headers, json={})
+        result = await client.post(f"{path}?alt=sse&key=untrusted", headers=headers, json={})
         assert result.status_code == 200 and result.content == streamed
-        assert (await client.post(PATH.replace(MODEL, "other"), headers=headers, json={})).status_code == 403
+        assert (await client.post(path.replace(model, "other"), headers=headers, json={})).status_code == 403
         assert (await client.post("/anthropic/v1/messages", headers={"x-api-key": token}, json={})).status_code == 403
         assert (await client.get("/gemini/v1beta/files", headers=headers)).status_code == 404
 

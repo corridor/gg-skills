@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     openai_api_key: str = ""
     gemini_api_key: str = ""
-    gemini_models: list[str] = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+    gemini_models: list[str] = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"]
     # USD per million input and output tokens for additional Gemini models.
     gemini_prices: dict[str, tuple[float, float]] = {}
     codex_models: list[str] = []

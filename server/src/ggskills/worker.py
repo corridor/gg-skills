@@ -28,8 +28,12 @@ PRICES_USD_PER_MTOK: dict[str, tuple[float, float]] = {
     # Use the standard rate for the spend ceiling, including during introductory discounts.
     "gemini-3.8-flash": (1.50, 7.50),
     "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-carbon": (4.00, 20.00),
 }
-CACHE_READ_FACTOR = 0.1  # cache reads cost a tenth of the input rate
+CACHE_READ_FACTOR = 0.1
+CACHE_READ_FACTORS = dict.fromkeys(("gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"), 0.05)
 
 _WARNED: set[str] = set()
 
@@ -156,7 +160,8 @@ async def spend_today_usd(session: AsyncSession, settings: Settings | None = Non
     for model_id, tokens_in, cache_read, tokens_out in rows:
         tokens_in, cache_read, tokens_out = int(tokens_in), int(cache_read), int(tokens_out)  # sums come back Decimal
         in_price, out_price = _price(model_id, prices)
-        total += (tokens_in * in_price + cache_read * in_price * CACHE_READ_FACTOR + tokens_out * out_price) / 1e6
+        cache_price = in_price * CACHE_READ_FACTORS.get(model_id, CACHE_READ_FACTOR)
+        total += (tokens_in * in_price + cache_read * cache_price + tokens_out * out_price) / 1e6
     return total
 
 

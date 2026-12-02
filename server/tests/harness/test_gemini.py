@@ -4,7 +4,7 @@ from ggskills.config import Settings
 from ggskills.harness.gemini import Gemini
 from ggskills.harness.registry import harnesses
 
-MODEL = "gemini-3.8-flash"
+MODEL = "gemini-4-hydrogen"
 
 
 def test_gemini_options_require_a_key_and_models():
@@ -15,7 +15,8 @@ def test_gemini_options_require_a_key_and_models():
     assert "gemini" not in available(gemini_api_key="test-key", gemini_models=[])
     assert available(gemini_api_key="test-key")["gemini"].models == {
         MODEL: MODEL,
-        "gemini-3.5-flash-lite": "gemini-3.5-flash-lite",
+        "gemini-4-neon": "gemini-4-neon",
+        "gemini-4-carbon": "gemini-4-carbon",
     }
 
 

@@ -11,7 +11,9 @@ cp .env.example .env
 openssl rand -hex 32
 ```
 
-Set `GGSKILLS_SECRET_KEY` in `.env` to the generated value. Set `GGSKILLS_ANTHROPIC_API_KEY` for Claude Code and task screening. To offer Codex, also set `GGSKILLS_OPENAI_API_KEY` and give `GGSKILLS_CODEX_MODELS` a JSON array of models your API key can access. Set `GGSKILLS_GEMINI_API_KEY` to enable Gemini CLI with Gemini 3.8 Flash and Gemini 3.5 Flash-Lite. You can change the model list with `GGSKILLS_GEMINI_MODELS`. An Anthropic key is optional when you run Gemini locally. Task screening uses Anthropic when configured.
+Set `GGSKILLS_SECRET_KEY` in `.env` to the generated value. Set `GGSKILLS_ANTHROPIC_API_KEY` for Claude Code and task screening. To offer Codex, also set `GGSKILLS_OPENAI_API_KEY` and give `GGSKILLS_CODEX_MODELS` a JSON array of models your API key can access.
+
+Set `GGSKILLS_GEMINI_API_KEY` to enable Gemini CLI with Gemini 4 Hydrogen, Neon, and Carbon. Hydrogen is the default and has a free API tier. Neon and Carbon require paid Gemini API access. You can change the model list with `GGSKILLS_GEMINI_MODELS`. An Anthropic key is optional when you run Gemini locally. Task screening uses Anthropic when configured. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing/)
 
 ```sh
 docker build -t ggskills-sandbox:dev sandbox

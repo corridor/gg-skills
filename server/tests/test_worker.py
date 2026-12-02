@@ -127,6 +127,17 @@ async def test_spend_prices_cache_reads_at_ten_percent(db_session):
     assert await spend_today_usd(db_session) == pytest.approx(before + 0.4)
 
 
+@pytest.mark.parametrize(
+    ("model_id", "expected"),
+    [("gemini-4-hydrogen", 9.075), ("gemini-4-neon", 18.15), ("gemini-4-carbon", 24.2)],
+)
+async def test_spend_uses_gemini_4_standard_and_cache_rates(db_session, model_id, expected):
+    before = await spend_today_usd(db_session)
+    battle_id = await queued(db_session, model_id=model_id)
+    await add_battle_usage(db_session, battle_id, M, M, M)
+    assert await spend_today_usd(db_session) == pytest.approx(before + expected)
+
+
 async def test_spend_ignores_battles_before_today(db_session):
     before = await spend_today_usd(db_session)
     battle_id = await queued(db_session)
