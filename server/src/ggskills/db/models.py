@@ -136,6 +136,8 @@ class Battle(Base):
     sessions: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
     harness_versions: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
     hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # set once the battle's sandboxes are shut down; follow-ups are possible only while it is null
+    sandboxes_closed_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -161,6 +163,32 @@ class BattleFile(Base):
     path: Mapped[str] = mapped_column(String, primary_key=True)
     size: Mapped[int] = mapped_column(BigInteger)
     storage_key: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class BattleFollowup(Base):
+    """A follow-up message sent to both sides of a battle; the worker claims queued ones like battles."""
+
+    __tablename__ = "battle_followups"
+    __table_args__ = (
+        CheckConstraint(_in("status", ("queued", "running", "done")), name="battle_followups_status_check"),
+        Index("ix_battle_followups_status_created_at", "status", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    battle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("battles.id", ondelete="CASCADE"), index=True)
+    turn: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String, default="queued", server_default="queued")
+    created_at: Mapped[datetime] = _created_at()
+
+
+class BattleClosure(Base):
+    """Asks the worker that holds a battle's sandboxes to shut them down (written when the visitor votes)."""
+
+    __tablename__ = "battle_closures"
+
+    battle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("battles.id", ondelete="CASCADE"), primary_key=True)
     created_at: Mapped[datetime] = _created_at()
 
 
