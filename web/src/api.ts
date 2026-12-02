@@ -133,19 +133,33 @@ export const GITHUB_LOGIN_URL = "/auth/github/login";
 /** Sends the browser to GitHub sign-in. */
 export const signIn = () => window.location.assign(GITHUB_LOGIN_URL);
 
+function parse<T>(ev: Event): T | null {
+  try {
+    return JSON.parse((ev as MessageEvent<string>).data) as T;
+  } catch {
+    return null;
+  }
+}
+
 /** Follows a battle live. Returns a function that closes the stream. */
 export function openBattleStream(
   id: string,
   onEvent: (e: BattleEvent) => void,
   onStatus: (s: StreamStatus) => void,
+  onError?: () => void,
 ): () => void {
   const source = new EventSource(`/api/battles/${encodeURIComponent(id)}/stream`);
-  source.addEventListener("battle", (ev) => onEvent(JSON.parse((ev as MessageEvent<string>).data)));
+  source.addEventListener("battle", (ev) => {
+    const e = parse<BattleEvent>(ev);
+    if (e) onEvent(e);
+  });
   source.addEventListener("status", (ev) => {
-    const status = JSON.parse((ev as MessageEvent<string>).data) as StreamStatus;
+    const status = parse<StreamStatus>(ev);
+    if (!status) return;
     onStatus(status);
     // The server ends the stream at a final status; stop EventSource from reconnecting.
     if (["voted", "void", "auto"].includes(status.status)) source.close();
   });
+  source.addEventListener("error", () => onError?.());
   return () => source.close();
 }

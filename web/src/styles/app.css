@@ -429,3 +429,248 @@ a:hover {
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* Battle page */
+.content:has(> .battle) {
+  justify-content: flex-start;
+  padding: 0;
+  gap: 0;
+  align-items: stretch;
+}
+.battle {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+.battle-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--outline-lowest, var(--outline-low));
+}
+.battle-skill {
+  font-weight: 600;
+}
+.battle-body {
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+.task-bubble {
+  align-self: flex-end;
+  max-width: 75%;
+  padding: 10px 16px;
+  border-radius: 18px;
+  background: var(--surface-medium);
+  font-size: 15px;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+}
+.answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 32px;
+}
+.answer {
+  flex: 1 1 380px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+@media (max-width: 767px) {
+  .battle-head,
+  .battle-body {
+    padding-inline: 16px;
+  }
+  .answers {
+    flex-direction: column;
+    gap: 24px;
+  }
+  .answer {
+    flex-basis: auto;
+  }
+}
+.answer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.answer-head h2 {
+  margin: 0;
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: 600;
+}
+.answer-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-medium);
+  color: var(--text-medium);
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+}
+.answer-text {
+  margin: 0;
+  font-size: 15px;
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+.working {
+  margin: 0;
+}
+.summary-toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-low);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.summary-toggle:hover {
+  color: var(--text-medium);
+}
+.chev {
+  transition: transform 0.15s;
+}
+.chev.open {
+  transform: rotate(90deg);
+}
+.tool-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--text-medium);
+  overflow-wrap: anywhere;
+}
+.file-card {
+  border: 1px solid var(--outline-low);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.file-frame {
+  display: block;
+  width: 100%;
+  height: 320px;
+  border: 0;
+  background: #fff;
+}
+.file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--outline-low);
+  font-size: 13px;
+  color: var(--text-medium);
+}
+.file-card > .file-row:only-child {
+  border-top: 0;
+}
+.vote-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.vote-prompt {
+  margin-right: 4px;
+  color: var(--text-medium);
+}
+.vote-btn {
+  height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--outline-medium, var(--outline-low));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-high);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.vote-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.vote-btn:hover:not(:disabled) {
+  background: var(--surface-medium);
+}
+.verdict-block {
+  align-self: center;
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+.verdict {
+  margin: 0;
+  font-size: 15px;
+  line-height: 22px;
+  text-align: center;
+}
+.verdict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.followup {
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 0 24px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.followup-box {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px 8px 8px 20px;
+  border: 1px solid var(--outline-low);
+  border-radius: 24px;
+  background: var(--surface-lowest);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 6%);
+}
+.followup-box textarea {
+  flex: 1 1 auto;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  padding: 8px 0;
+  font: inherit;
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--text-high);
+}
+.followup-send {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-high);
+  color: var(--text-medium);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
