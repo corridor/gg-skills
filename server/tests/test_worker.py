@@ -11,11 +11,19 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from ggskills import worker
-from ggskills.battles.runner import RunnerDeps
+from ggskills.battles.runner import RunnerDeps, SandboxRegistry
 from ggskills.config import Settings
-from ggskills.db.models import Battle, Skill, SkillVersion, User
+from ggskills.db.models import Battle, BattleClosure, BattleFollowup, Skill, SkillVersion, User
 from ggskills.gateway.tokens import add_usage, hash_token, issue_token
-from ggskills.worker import claim_next, paused, queue_position, spend_today_usd, worker_loop
+from ggskills.worker import (
+    claim_next,
+    claim_next_followup,
+    paused,
+    queue_position,
+    recover_orphans,
+    spend_today_usd,
+    worker_loop,
+)
 from tests.gateway.helpers import make_battle
 
 pytestmark = pytest.mark.docker
@@ -252,3 +260,214 @@ async def test_loop_survives_runner_exceptions(maker, committed):
         stop.set()
         await task
     assert set(seen) == set(ids)
+
+
+# --- follow-ups, closures, the reaper and restart recovery -------------------------------------------------------
+
+
+async def followup_row(maker, battle_id: uuid.UUID, text: str = "Add a footer", *, status: str = "queued") -> uuid.UUID:
+    async with maker() as s:
+        await s.execute(update(Battle).where(Battle.id == battle_id).values(status="running", turn=2))
+        row = BattleFollowup(battle_id=battle_id, turn=2, text=text, status=status)
+        s.add(row)
+        await s.commit()
+        return row.id
+
+
+async def followup_status(maker, followup_id: uuid.UUID) -> str:
+    async with maker() as s:
+        return (await s.get_one(BattleFollowup, followup_id, populate_existing=True)).status
+
+
+class Box:
+    def __init__(self) -> None:
+        self.id = "box-" + uuid.uuid4().hex[:6]
+        self.closed = False
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+async def test_claim_next_followup_skips_locked(maker, committed):
+    a, b = await committed(2)
+    fa = await followup_row(maker, a, "first")
+    fb = await followup_row(maker, b, "second")
+    async with maker() as s1, maker() as s2:
+        first = await claim_next_followup(s1)  # holds its row lock until commit
+        second = await claim_next_followup(s2)
+        third = await claim_next_followup(s2)
+        await s1.commit()
+        await s2.commit()
+    assert first == (fa, a, "first")
+    assert second == (fb, b, "second")
+    assert third is None
+    assert await followup_status(maker, fa) == "running"
+
+
+async def test_loop_runs_followups_and_marks_them_done(maker, committed):
+    (battle_id,) = await committed(1)
+    async with maker() as s:  # the battle itself isn't queued, only its follow-up
+        await s.execute(update(Battle).where(Battle.id == battle_id).values(status="ready"))
+        await s.commit()
+    followup_id = await followup_row(maker, battle_id, "Add a footer")
+    calls: list[tuple[uuid.UUID, str]] = []
+
+    async def fake_followup(bid, text, deps):
+        calls.append((bid, text))
+
+    stop = asyncio.Event()
+    task = asyncio.create_task(
+        worker_loop(deps_for(maker), poll_s=0.02, stop=stop, runner=no_battles, followup_runner=fake_followup)
+    )
+    try:
+        await until(lambda: _async(calls == [(battle_id, "Add a footer")]))
+        await until(lambda: followup_is(maker, followup_id, "done"))
+    finally:
+        stop.set()
+        await task
+
+
+async def no_battles(battle_id, deps):
+    raise AssertionError("no first turn expected")
+
+
+async def followup_is(maker, followup_id, status) -> bool:
+    return await followup_status(maker, followup_id) == status
+
+
+async def test_followups_share_the_concurrency_cap(maker, committed):
+    queued_battle, followup_battle = await committed(2)
+    followup_id = await followup_row(maker, followup_battle)
+    gate = asyncio.Event()
+    started: list[str] = []
+
+    async def fake_runner(battle_id, deps):
+        started.append("battle")
+        await gate.wait()
+
+    async def fake_followup(battle_id, text, deps):
+        started.append("followup")
+        await gate.wait()
+
+    stop = asyncio.Event()
+    task = asyncio.create_task(
+        worker_loop(
+            deps_for(maker, max_concurrent_battles=1),
+            poll_s=0.02,
+            stop=stop,
+            runner=fake_runner,
+            followup_runner=fake_followup,
+        )
+    )
+    try:
+        await until(lambda: _async(len(started) == 1))
+        await asyncio.sleep(0.3)  # time to (wrongly) start the other
+        assert started == ["followup"]  # a visitor mid-battle goes first
+        gate.set()
+        await until(lambda: _async(sorted(started) == ["battle", "followup"]))
+    finally:
+        gate.set()
+        stop.set()
+        await task
+    assert await followup_status(maker, followup_id) == "done"
+    assert queued_battle  # claimed after the follow-up
+
+
+async def test_loop_closes_sandboxes_on_request(maker, committed):
+    (battle_id,) = await committed(1)
+    async with maker() as s:
+        await s.execute(update(Battle).where(Battle.id == battle_id).values(status="voted"))
+        s.add(BattleClosure(battle_id=battle_id))
+        await s.commit()
+    deps = deps_for(maker)
+    deps.registry = SandboxRegistry(maker)
+    boxes = (Box(), Box())
+    deps.registry.put(battle_id, *cast(Any, boxes))
+
+    stop = asyncio.Event()
+    task = asyncio.create_task(worker_loop(deps, poll_s=0.02, stop=stop, runner=no_battles))
+    try:
+        await until(lambda: _async(all(b.closed for b in boxes)))
+        await until(lambda: no_closure(maker, battle_id))
+    finally:
+        stop.set()
+        await task
+    assert deps.registry.get(battle_id) is None
+
+
+async def no_closure(maker, battle_id) -> bool:
+    async with maker() as s:
+        return await s.get(BattleClosure, battle_id) is None
+
+
+async def test_loop_reaps_idle_sandboxes(maker, committed):
+    (battle_id,) = await committed(1)
+    async with maker() as s:
+        await s.execute(
+            update(Battle)
+            .where(Battle.id == battle_id)
+            .values(status="ready", last_activity_at=datetime.now(UTC) - timedelta(hours=1))
+        )
+        await s.commit()
+    deps = deps_for(maker)
+    deps.registry = SandboxRegistry(maker)
+    boxes = (Box(), Box())
+    deps.registry.put(battle_id, *cast(Any, boxes))
+
+    stop = asyncio.Event()
+    task = asyncio.create_task(worker_loop(deps, poll_s=0.02, stop=stop, runner=no_battles))
+    try:
+        await until(lambda: _async(all(b.closed for b in boxes)))
+    finally:
+        stop.set()
+        await task
+    assert await count_status(maker, [battle_id], "ready") == 1  # still votable
+
+
+async def test_stopping_closes_kept_sandboxes(maker, committed):
+    (battle_id,) = await committed(1)
+    async with maker() as s:
+        await s.execute(update(Battle).where(Battle.id == battle_id).values(status="ready"))
+        await s.commit()
+    deps = deps_for(maker)
+    deps.registry = SandboxRegistry(maker)
+    boxes = (Box(), Box())
+    deps.registry.put(battle_id, *cast(Any, boxes))
+    stop = asyncio.Event()
+    task = asyncio.create_task(worker_loop(deps, poll_s=0.02, stop=stop, runner=no_battles))
+    await asyncio.sleep(0.1)
+    stop.set()
+    await task
+    assert all(b.closed for b in boxes)
+
+
+async def test_recover_orphans(maker, committed):
+    open_ready, first_turn, followup_turn, finished = await committed(4)
+    stuck = await followup_row(maker, followup_turn, status="running")  # sets status running, turn 2
+    async with maker() as s:
+        await s.execute(update(Battle).where(Battle.id == open_ready).values(status="ready"))
+        await s.execute(update(Battle).where(Battle.id == first_turn).values(status="running", turn=1))
+        await s.execute(update(Battle).where(Battle.id == finished).values(status="voted"))
+        await s.commit()
+
+    async with maker() as s:
+        await recover_orphans(s)
+        await s.commit()
+
+    async with maker() as s:
+        rows = {
+            b.id: b
+            for b in (
+                await s.scalars(
+                    select(Battle)
+                    .where(Battle.id.in_([open_ready, first_turn, followup_turn, finished]))
+                    .execution_options(populate_existing=True)
+                )
+            ).all()
+        }
+    assert rows[open_ready].status == "ready" and rows[open_ready].sandboxes_closed_at is not None
+    assert rows[first_turn].status == "void"
+    assert rows[first_turn].failure == {"side": "both", "reason": "infra"}
+    assert rows[followup_turn].status == "ready" and rows[followup_turn].sandboxes_closed_at is not None
+    assert rows[finished].status == "voted" and rows[finished].sandboxes_closed_at is None
+    assert await followup_status(maker, stuck) == "done"

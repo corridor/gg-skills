@@ -109,19 +109,21 @@ def worker_cmd() -> None:
     import signal
 
     from ggskills.battles.files import LocalFileStore
-    from ggskills.battles.runner import RunnerDeps
+    from ggskills.battles.runner import RunnerDeps, SandboxRegistry
     from ggskills.harness.registry import harnesses
     from ggskills.sandbox.docker import DockerSandboxProvider
     from ggskills.worker import worker_loop
 
     logging.basicConfig(level=logging.INFO)
     settings = Settings()
+    sessionmaker = make_sessionmaker(make_engine(settings.database_url))
     deps = RunnerDeps(
-        sessionmaker=make_sessionmaker(make_engine(settings.database_url)),
+        sessionmaker=sessionmaker,
         provider=DockerSandboxProvider(settings.sandbox_image, settings.sandbox_network),
         harnesses=harnesses(settings),
         files=LocalFileStore(Path(settings.files_dir)),
         settings=settings,
+        registry=SandboxRegistry(sessionmaker),
     )
 
     async def run() -> None:
