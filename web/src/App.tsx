@@ -3,6 +3,7 @@ import { BrowserRouter, Outlet, Route, Routes } from "react-router";
 import { type BattleSummary, getMe, getMyBattles, logout, type Me } from "./api";
 import { Sidebar } from "./components/Sidebar";
 import { BattlePage } from "./pages/BattlePage";
+import { LeaderboardPage } from "./pages/LeaderboardPage";
 import { StartPage } from "./pages/StartPage";
 
 export type ShellContext = {
@@ -48,9 +49,6 @@ function Shell() {
   );
 }
 
-// Task 14 replaces this placeholder with the Leaderboard page.
-const Soon = ({ name }: { name: string }) => <p className="muted">{name} is coming soon.</p>;
-
 export default function App() {
   return (
     <BrowserRouter>
@@ -58,7 +56,7 @@ export default function App() {
         <Route element={<Shell />}>
           <Route index element={<StartPage />} />
           <Route path="b/:id" element={<BattlePage />} />
-          <Route path="leaderboard" element={<Soon name="Leaderboard" />} />
+          <Route path="leaderboard" element={<LeaderboardPage />} />
         </Route>
       </Routes>
     </BrowserRouter>
