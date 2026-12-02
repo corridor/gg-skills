@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ggskills.config import Settings
 from ggskills.db.models import User
+from ggskills.siwc.store import is_connected
 
 log = logging.getLogger(__name__)
 
@@ -131,8 +132,14 @@ async def current_user(request: Request, session: AsyncSession) -> User | None:
     return await session.get(User, user_id, populate_existing=True)
 
 
-def me_json(user: User) -> dict[str, Any]:
-    return {"login": user.login, "consented": user.consented_at is not None}
+async def me_json(settings: Settings, session: AsyncSession, user: User) -> dict[str, Any]:
+    connected = settings.siwc_enabled and await is_connected(session, user.id, client_id=settings.siwc_client_id)
+    return {
+        "login": user.login,
+        "consented": user.consented_at is not None,
+        "chatgpt_connected": connected,
+        "chatgpt_welcome_pending": connected and not user.chatgpt_welcome_seen,
+    }
 
 
 async def _upsert_user(session: AsyncSession, github_id: int, login: str, github_created_at: datetime) -> User:
@@ -204,16 +211,17 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
                     session, _dev_github_id(body.login), body.login, datetime.now(UTC) - DEV_ACCOUNT_AGE
                 )
                 await session.commit()
+                me = await me_json(settings, session, user)
             _sign_in(request, user)
-            return JSONResponse(me_json(user))
+            return JSONResponse(me, headers={"Cache-Control": "private, no-store"})
 
     @r.get("/api/me")
     async def me(request: Request) -> Response:
         async with sessionmaker() as session:
             user = await current_user(request, session)
-        if user is None:
-            return error_response(401, "login_required")
-        return JSONResponse(me_json(user))
+            if user is None:
+                return error_response(401, "login_required")
+            return JSONResponse(await me_json(settings, session, user), headers={"Cache-Control": "private, no-store"})
 
     @r.post("/api/me/consent")
     async def consent(request: Request) -> Response:

@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from ggskills.config import Settings
+from ggskills.db.models import Battle, Skill, SkillVersion
 from ggskills.gateway.app import create_gateway_app
 from ggskills.gateway.tokens import add_usage, battle_usage, check_token, issue_token, revoke_tokens
 from tests.gateway.helpers import make_battle, shared_sessionmaker
@@ -241,3 +242,60 @@ async def test_usage_recorded_after_client_disconnect(db_session):
         await asyncio.wait_for(app(scope, receive, send), 5)
     usage = await battle_usage(db_session, battle_id)
     assert usage.input_tokens == 10
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai"])
+async def test_gateway_marks_only_the_skill_side_when_cli_loads_skill(db_session, provider):
+    battle_id = await make_battle(db_session)
+    battle = await db_session.get_one(Battle, battle_id)
+    skill = await db_session.get_one(Skill, (await db_session.get_one(SkillVersion, battle.skill_version_id)).skill_id)
+    skill.name = "frontend-design"
+    battle.harness = "claude-code" if provider == "anthropic" else "codex"
+    if provider == "anthropic":
+        path = "/anthropic/v1/messages"
+        auth = lambda t: {"x-api-key": t}  # noqa: E731
+        body = {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "<command-name>/frontend-design</command-name>"},
+                        {
+                            "type": "text",
+                            "text": (
+                                "Base directory for this skill: /home/agent/.claude/skills/frontend-design"
+                                "\n\nMake it bold."
+                            ),
+                        },
+                    ],
+                }
+            ],
+        }
+    else:
+        path = "/openai/v1/responses"
+        auth = lambda t: {"authorization": f"Bearer {t}"}  # noqa: E731
+        body = {
+            "input": [
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "input_text",
+                            "text": (
+                                "<skill>\n<name>frontend-design</name>\n"
+                                "<path>/home/agent/.agents/skills/frontend-design/SKILL.md</path>\n"
+                                "Make it bold.\n</skill>"
+                            ),
+                        },
+                    ],
+                }
+            ],
+        }
+    a = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=1000)
+    b = await issue_token(db_session, battle_id, "b", ttl_s=60, token_cap=1000)
+    async with client_for(db_session, lambda _: httpx.Response(200, stream=httpx.ByteStream(b"{}"))) as c:
+        assert (await c.post(path, headers=auth(b), json=body)).status_code == 200
+        assert (await c.post(path, headers=auth(a), json=body)).status_code == 200
+    assert (await check_token(db_session, a)).skill_loaded is True
+    assert (await check_token(db_session, b)).skill_loaded is False

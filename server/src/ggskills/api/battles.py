@@ -36,6 +36,7 @@ from ggskills.db.models import (
 )
 from ggskills.harness.base import Harness
 from ggskills.moderation import ModerationUnavailable, Moderator
+from ggskills.siwc.store import is_connected
 from ggskills.worker import paused, queue_position
 
 log = logging.getLogger(__name__)
@@ -62,6 +63,7 @@ class NewBattle(BaseModel):
     harness: str
     model: str
     task: str
+    billing: str = "corridor"
 
 
 class VoteBody(BaseModel):
@@ -165,6 +167,7 @@ def router(
             "harness": battle.harness,
             "harness_label": harness.label if harness is not None else battle.harness,
             "model": battle.model,
+            "billing": battle.billing,
             "task": battle.task,
             "turn": battle.turn,
             "max_turns": settings.max_turns,
@@ -232,6 +235,15 @@ def router(
                 return error_response(401, "login_required")
             if user.consented_at is None:
                 return error_response(403, "consent_required")
+            if body.billing not in ("corridor", "chatgpt") or (
+                body.billing == "chatgpt"
+                and (
+                    body.harness != "codex"
+                    or not settings.siwc_enabled
+                    or not await is_connected(session, user.id, client_id=settings.siwc_client_id)
+                )
+            ):
+                return error_response(400, "billing")
             harness = harnesses.get(body.harness)
             if harness is None:
                 return error_response(400, "unknown_harness")
@@ -269,12 +281,13 @@ def router(
                 model=body.model,
                 model_id=model_id,
                 task=body.task,
+                billing=body.billing,
                 skill_side=secrets.choice(["a", "b"]),
                 status="queued",
             )
             session.add(battle)
             await session.commit()
-            return JSONResponse({"id": str(battle.id)}, status_code=201)
+            return JSONResponse({"id": str(battle.id), "billing": battle.billing}, status_code=201)
 
     @r.get("/api/battles/{battle_id}")
     async def get_battle(request: Request, battle_id: str) -> Response:

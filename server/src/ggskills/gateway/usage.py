@@ -63,11 +63,24 @@ class AnthropicMeter(_Meter):
 
 
 class OpenAIMeter(_Meter):
+    def __init__(self) -> None:
+        super().__init__()
+        self.error_code: str | None = None
+
     def _event(self, data: dict[str, Any]) -> None:
-        if data.get("type") == "response.completed":
-            self._body(data.get("response") or {})
+        kind = data.get("type")
+        response = data.get("response")
+        if kind in ("response.completed", "response.failed") and isinstance(response, dict):
+            self._body(response)
+        elif kind == "error":
+            self._record_error(data.get("error", data))
+
+    def _record_error(self, error: Any) -> None:
+        if isinstance(error, dict) and isinstance(error.get("code"), str):
+            self.error_code = error["code"]
 
     def _body(self, data: dict[str, Any]) -> None:
+        self._record_error(data.get("error"))
         usage = data.get("usage") or {}
         total_in = usage.get("input_tokens") or usage.get("prompt_tokens") or 0
         details = usage.get("input_tokens_details") or usage.get("prompt_tokens_details") or {}

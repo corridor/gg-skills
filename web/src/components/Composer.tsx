@@ -1,14 +1,22 @@
 import { type FormEvent, useEffect, useState } from "react";
-import type { Options, Skill } from "../api";
+import type { Billing, Options, Skill } from "../api";
+import { ChatGPTConnect } from "./ChatGPTConnect";
 import { PillPicker } from "./PillPicker";
 
-export type BattleRequest = { skillId: string; harness: string; model: string; task: string };
+export type BattleRequest = {
+  skillId: string;
+  harness: string;
+  model: string;
+  task: string;
+  billing?: Billing;
+};
 
 type Props = {
   skills: Skill[];
   options: Options;
   onSubmit: (v: BattleRequest) => void;
   busy: boolean;
+  chatgptConnected?: boolean;
   /** Looks skills up by name or repo for the picker's search box. */
   onSearch?: (q: string, signal: AbortSignal) => Promise<Skill[]>;
 };
@@ -33,13 +41,14 @@ const layers = (
   </svg>
 );
 
-export function Composer({ skills, options, onSubmit, busy, onSearch }: Props) {
+export function Composer({ skills, options, onSubmit, busy, onSearch, chatgptConnected }: Props) {
   const [task, setTask] = useState("");
   const [picked, setPicked] = useState<Skill>();
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<Skill[] | null>(null);
   const [harnessId, setHarnessId] = useState<string>();
   const [model, setModel] = useState<string>();
+  const [preferChatGPT, setPreferChatGPT] = useState(true);
 
   // Choices fall back to the first entry, so the lists may arrive after the first render.
   const skill = picked ?? skills[0];
@@ -68,12 +77,20 @@ export function Composer({ skills, options, onSubmit, busy, onSearch }: Props) {
   }, [query, onSearch]);
   const harness = options.harnesses.find((h) => h.id === harnessId) ?? options.harnesses[0];
   const chosenModel = harness ? (harness.models.find((m) => m === model) ?? harness.models[0]) : undefined;
+  const showChatGPT = options.siwc_enabled && harness?.id === "codex" && chatgptConnected !== undefined;
+  const usingPlan = !!chatgptConnected && preferChatGPT;
   const ready = Boolean(skill && harness && chosenModel && task.trim());
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!ready || busy || !skill || !harness || !chosenModel) return;
-    onSubmit({ skillId: skill.id, harness: harness.id, model: chosenModel, task: task.trim() });
+    onSubmit({
+      skillId: skill.id,
+      harness: harness.id,
+      model: chosenModel,
+      task: task.trim(),
+      ...(showChatGPT && { billing: usingPlan ? "chatgpt" : "corridor" }),
+    });
   };
 
   return (
@@ -139,6 +156,14 @@ export function Composer({ skills, options, onSubmit, busy, onSearch }: Props) {
           </button>
         </div>
       </form>
+      {showChatGPT && (
+        <ChatGPTConnect
+          connected={!!chatgptConnected}
+          usingPlan={usingPlan}
+          onToggle={() => setPreferChatGPT((before) => !before)}
+          disabled={busy}
+        />
+      )}
       {skill && skill.example_tasks.length > 0 && (
         <div className="examples">
           {skill.example_tasks.slice(0, 3).map((ex) => (

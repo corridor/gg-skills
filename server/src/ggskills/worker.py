@@ -144,7 +144,7 @@ async def spend_today_usd(session: AsyncSession, settings: Settings | None = Non
                 func.coalesce(func.sum(GatewayToken.output_tokens), 0),
             )
             .join(GatewayToken, GatewayToken.battle_id == Battle.id)
-            .where(Battle.created_at >= midnight)
+            .where(Battle.created_at >= midnight, Battle.billing == "corridor")
             .group_by(Battle.model_id)
         )
     ).all()

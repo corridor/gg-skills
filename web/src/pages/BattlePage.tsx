@@ -5,6 +5,7 @@ import {
   ApiError,
   type Battle,
   type BattleEvent,
+  CHATGPT_USAGE_URL,
   type Choice,
   createBattle,
   getBattle,
@@ -15,6 +16,7 @@ import {
   voteBattle,
 } from "../api";
 import { AnswerColumn } from "../components/AnswerColumn";
+import { ChatGPTSignIn } from "../components/ChatGPTConnect";
 import { ConsentDialog } from "../components/ConsentDialog";
 import { FollowUpBox } from "../components/FollowUpBox";
 import { VoteBar } from "../components/VoteBar";
@@ -49,22 +51,27 @@ export function BattlePage() {
 
   // Snapshots replace everything; only the newest request may apply, so a slow
   // response can't overwrite a later vote or reveal.
-  const apply = useCallback((load: () => Promise<Battle>) => {
+  const apply = useCallback(async (load: () => Promise<Battle>) => {
     const mine = ++seq.current;
-    return load().then((b) => {
+    try {
+      const b = await load();
       if (mine !== seq.current) return;
       statusRef.current = b.status;
       setBattle(b);
-    });
+      setLoadFailed(false);
+    } catch (error) {
+      if (mine === seq.current) throw error;
+    }
   }, []);
 
-  const refetch = useCallback(
-    () =>
-      apply(() => getBattle(id)).catch(() => {
-        setLoadFailed(true);
-      }),
-    [apply, id],
-  );
+  const refetch = useCallback(async () => {
+    setLoadFailed(false);
+    try {
+      await apply(() => getBattle(id));
+    } catch {
+      setLoadFailed(true);
+    }
+  }, [apply, id]);
 
   useEffect(() => {
     statusRef.current = null;
@@ -85,7 +92,7 @@ export function BattlePage() {
         // The first connection replays every visible event: keep each id once.
         setBattle((b) =>
           b && !FINAL.includes(b.status) && !b.events.some((x) => x.id === e.id)
-            ? { ...b, events: [...b.events, e] }
+            ? { ...b, turn: Math.max(b.turn, e.turn), events: [...b.events, e] }
             : b,
         );
       },
@@ -98,7 +105,16 @@ export function BattlePage() {
           return;
         }
         statusRef.current = s.status;
-        setBattle((b) => (b ? { ...b, status: s.status, queue_position: s.queue_position } : b));
+        setBattle(
+          (b) =>
+            b && {
+              ...b,
+              status: s.status,
+              queue_position: s.queue_position,
+              can_vote: s.status === "ready" && b.can_vote,
+              can_follow_up: s.status === "ready" && b.can_follow_up,
+            },
+        );
         // `ready` opens voting; a final status brings the files and the reveal.
         if (s.status === "ready" || FINAL.includes(s.status)) void refetch();
       },
@@ -133,6 +149,7 @@ export function BattlePage() {
         harness: battle.harness,
         model: battle.model,
         task: battle.task,
+        ...(battle.billing === "chatgpt" && { billing: battle.billing }),
       });
       refreshBattles();
       navigate(`/b/${next}`);
@@ -162,15 +179,30 @@ export function BattlePage() {
     await runAgain();
   };
 
+  const retryLoad = (
+    <div className="verdict-block">
+      <p className="error" role="alert">
+        Couldn't load this battle.
+      </p>
+      <button type="button" className="btn-outlined" onClick={() => void refetch()}>
+        Retry loading battle
+      </button>
+    </div>
+  );
+
   if (!battle) {
-    return (
-      <p className="muted" role={loadFailed ? "alert" : "status"}>
-        {loadFailed ? "Couldn't load this battle." : "Loading…"}
+    return loadFailed ? (
+      retryLoad
+    ) : (
+      <p className="muted" role="status">
+        Loading…
       </p>
     );
   }
 
   const { reveal } = battle;
+  const planLimited = battle.failure_reason === "plan_limit";
+  const chatgptDisconnected = battle.failure_reason === "chatgpt_disconnected";
   const running = battle.status === "running";
   const tagFor = (side: Side) =>
     reveal ? (reveal.skill_side === side ? `with ${battle.skill.name}` : "no skill") : null;
@@ -192,7 +224,10 @@ export function BattlePage() {
     <div className="battle">
       <div className="battle-head">
         <span className="battle-skill">{battle.skill.name}</span>
-        <span className="muted">{`${battle.harness_label} · ${battle.model}`}</span>
+        <span className="muted">
+          {battle.harness_label} · {battle.model}
+          {battle.billing === "chatgpt" && " · your ChatGPT plan"}
+        </span>
       </div>
       <div className="battle-body">
         <div className="task-bubble">{battle.task}</div>
@@ -211,16 +246,36 @@ export function BattlePage() {
             Connection lost. Reconnecting…
           </p>
         )}
+        {loadFailed && retryLoad}
         {battle.can_vote && <VoteBar onVote={vote} disabled={voting} />}
         {battle.status === "auto" && battle.failure_side && (
           <p className="verdict">{`Answer ${battle.failure_side.toUpperCase()} didn't finish (${battle.failure_reason ?? "unknown reason"}), so this battle was scored automatically.`}</p>
         )}
-        {battle.status === "void" && (
+        {battle.status === "void" && !loadFailed && (
           <div className="verdict-block">
-            <p className="verdict">Something went wrong on our side. This battle doesn't count.</p>
-            <button type="button" className="btn-primary" onClick={runAgain} disabled={rerunning}>
-              Run it again
-            </button>
+            {planLimited ? (
+              <>
+                <strong>Usage limit reached</strong>
+                <p className="verdict">
+                  Your ChatGPT plan's usage limit was reached. This battle doesn't count.
+                </p>
+                <a className="btn-primary" href={CHATGPT_USAGE_URL}>
+                  Manage usage
+                </a>
+              </>
+            ) : chatgptDisconnected ? (
+              <>
+                <p className="verdict">Your ChatGPT connection ended. This battle doesn't count.</p>
+                <ChatGPTSignIn />
+              </>
+            ) : (
+              <>
+                <p className="verdict">Something went wrong on our side. This battle doesn't count.</p>
+                <button type="button" className="btn-primary" onClick={runAgain} disabled={rerunning}>
+                  Run it again
+                </button>
+              </>
+            )}
           </div>
         )}
         {reveal && (battle.status === "voted" || battle.status === "auto") && (

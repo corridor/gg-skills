@@ -20,12 +20,13 @@ def _like_pattern(text: str) -> str:
     return f"%{escaped}%"
 
 
-def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness]) -> APIRouter:
+def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness], *, siwc_enabled: bool = False) -> APIRouter:
     r = APIRouter()
 
     @r.get("/api/options")
     async def options() -> dict[str, Any]:
         return {
+            "siwc_enabled": siwc_enabled,
             "harnesses": [{"id": h.id, "label": h.label, "models": list(h.models)} for h in harnesses.values()],
         }
 

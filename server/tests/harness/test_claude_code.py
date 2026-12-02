@@ -75,3 +75,31 @@ def test_env_exact():
 
 def test_skill_dir():
     assert ClaudeCode().skill_dir("frontend-design") == "/home/agent/.claude/skills/frontend-design"
+
+
+def test_actual_cli_fixtures_show_only_a_successful_skill_read_as_loaded():
+    from pathlib import Path
+
+    root = Path(__file__).parents[1] / "fixtures" / "claude_code"
+    harness = ClaudeCode()
+    for file, skill in (("with_skill", "frontend-design"), ("no_skill", None)):
+        lines = (root / f"{file}.jsonl").read_text().splitlines()
+        emitted = [event for line in lines for event in harness.parse_line(line, skill)]
+        assert emitted[0].kind == "init" and emitted[0].payload["session_id"]
+        assert any(event.kind == "text" for event in emitted)
+        assert emitted[-1].kind == "done"
+        assert [event.hidden_before_vote for event in emitted if event.kind == "skill_loaded"] == (
+            [True] if skill else []
+        )
+        for line in lines:
+            if skill and harness.skill_dir(skill) in line:
+                assert all(event.hidden_before_vote for event in harness.parse_line(line, skill))
+
+
+def test_claude_parser_tolerates_non_events_and_reports_failure():
+    harness = ClaudeCode()
+    assert harness.parse_line("non-json", None) == []
+    assert (
+        harness.parse_line('{"type":"result","subtype":"error_during_execution","is_error":true}', None)[0].kind
+        == "error"
+    )

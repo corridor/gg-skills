@@ -23,6 +23,8 @@ from ggskills.gateway.tokens import Usage, issue_token, revoke_tokens, side_usag
 from ggskills.harness.base import Harness
 from ggskills.harness.events import Event
 from ggskills.sandbox.base import Sandbox, SandboxError, SandboxProvider, SandboxTimeout
+from ggskills.siwc.oauth import SIWCClient
+from ggskills.siwc.store import ChatGPTDisconnected, get_fresh_access_token
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +34,7 @@ FIRST_TURN = 1
 STDERR_LOG_CHARS = 1000
 CLOSE_TIMEOUT_S = 30.0
 
-FailureReason = Literal["timeout", "token_cap", "crashed", "infra"]
+FailureReason = Literal["timeout", "token_cap", "crashed", "infra", "plan_limit", "chatgpt_disconnected"]
 
 
 class SandboxRegistry:
@@ -147,6 +149,8 @@ async def run_first_turn(battle_id: uuid.UUID, deps: RunnerDeps) -> None:
     fields: dict[str, Any] | None = None
     try:
         fields = await _first_turn(battle_id, deps, sandboxes)
+    except ChatGPTDisconnected:
+        fields = _void("both", "chatgpt_disconnected")
     except Exception:
         log.exception("battle %s: first turn crashed; voiding it", battle_id)
     finally:
@@ -162,6 +166,8 @@ async def run_followup(battle_id: uuid.UUID, message: str, deps: RunnerDeps) -> 
     fields: dict[str, Any] | None = None
     try:
         fields = await _followup(battle_id, message, deps, sandboxes)
+    except ChatGPTDisconnected:
+        fields = _void("both", "chatgpt_disconnected")
     except Exception:
         log.exception("battle %s: follow-up crashed; voiding it", battle_id)
     finally:
@@ -276,6 +282,7 @@ async def _play_turn(
             output_tokens=after[side].output_tokens,
             upstream_errors=after[side].upstream_errors - before[side].upstream_errors,
             cache_read_tokens=after[side].cache_read_tokens,
+            plan_limited=after[side].plan_limited,
         )
         for side in SIDES
     }
@@ -286,7 +293,11 @@ async def _play_turn(
         outcomes[side] = "infra_failed" if collected[side] is None else _side_outcome(runs[side], usages[side])
 
     outcome = classify_outcome(outcomes["a"], outcomes["b"], plan.skill_side)
-    skill_loaded = runs[plan.skill_side].skill_loaded or bool(earlier and earlier["skill_loaded"])
+    skill_loaded = (
+        runs[plan.skill_side].skill_loaded
+        or after[plan.skill_side].skill_loaded
+        or bool(earlier and earlier["skill_loaded"])
+    )
     leaked = name_leaked(rows, plan.skill_name) or any(
         name_leaked((), plan.skill_name, files) for files in collected.values() if files is not None
     )
@@ -312,6 +323,18 @@ async def _load(battle_id: uuid.UUID, deps: RunnerDeps) -> _Plan:
         battle = await session.get(Battle, battle_id)
         if battle is None:
             raise LookupError(f"battle {battle_id} not found")
+        if battle.billing == "chatgpt":
+            settings = deps.settings
+            if not settings.siwc_enabled or battle.harness != "codex":
+                raise ChatGPTDisconnected()
+            await get_fresh_access_token(
+                session,
+                battle.user_id,
+                SIWCClient(settings),
+                settings.token_encryption_key,
+                min_valid_s=settings.turn_timeout_s + 60,
+                client_id=settings.siwc_client_id,
+            )
         version = await session.get_one(SkillVersion, battle.skill_version_id)
         skill = await session.get_one(Skill, version.skill_id)
         files = (await session.scalars(select(SkillFile).where(SkillFile.version_id == version.id))).all()
@@ -391,7 +414,7 @@ async def _run_side(
 
 def _side_outcome(run: _SideRun, usage: Usage) -> SideOutcome:
     """Classifies one side from its own run and its own token's usage."""
-    if run.error == "sandbox":
+    if usage.plan_limited or run.error == "sandbox":
         return "infra_failed"
     if run.error is None and run.exit_code == 0 and run.done:
         return "ok"
@@ -401,6 +424,8 @@ def _side_outcome(run: _SideRun, usage: Usage) -> SideOutcome:
 
 
 def _failure_reason(outcome: SideOutcome, run: _SideRun, usage: Usage, token_cap: int) -> FailureReason:
+    if usage.plan_limited:
+        return "plan_limit"
     if outcome == "infra_failed":
         return "infra"
     if run.error == "timeout":
@@ -425,6 +450,9 @@ def _failure(
     if not reasons:
         return None
     if len(reasons) == 2:
+        limited = [side for side, reason in reasons.items() if reason == "plan_limit"]
+        if limited:
+            return {"side": limited[0] if len(limited) == 1 else "both", "reason": "plan_limit"}
         return {"side": "both", "reason": reasons[skill_side]}
     ((side, reason),) = reasons.items()
     return {"side": side, "reason": reason}

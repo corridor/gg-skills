@@ -36,15 +36,27 @@ async def test_dev_login_then_me(make_api, db_session):
         assert "ggs" in r.cookies
         set_cookie = r.headers["set-cookie"].lower()
         assert "samesite=lax" in set_cookie and "httponly" in set_cookie
-        assert (await c.get("/api/me")).json() == {"login": "alice", "consented": False}
+        assert (await c.get("/api/me")).json() == {
+            "login": "alice",
+            "consented": False,
+            "chatgpt_connected": False,
+            "chatgpt_welcome_pending": False,
+        }
         assert (await c.post("/api/me/consent")).status_code == 204
-        assert (await c.get("/api/me")).json() == {"login": "alice", "consented": True}
+        assert (await c.get("/api/me")).json() == {
+            "login": "alice",
+            "consented": True,
+            "chatgpt_connected": False,
+            "chatgpt_welcome_pending": False,
+        }
         assert (await c.post("/auth/logout")).status_code == 204
         assert (await c.get("/api/me")).status_code == 401
         # signing in again finds the same user
         assert (await c.post("/auth/dev-login", json={"login": "alice"})).json() == {
             "login": "alice",
             "consented": True,
+            "chatgpt_connected": False,
+            "chatgpt_welcome_pending": False,
         }
     users = (await db_session.scalars(select(User).where(User.login == "alice"))).all()
     assert len(users) == 1
@@ -96,7 +108,12 @@ async def test_github_login_and_callback(make_api, db_session):
         assert r.status_code == 302
         assert r.headers["location"] == PUBLIC_URL
         assert github.codes == ["c2"]
-        assert (await c.get("/api/me")).json() == {"login": "octocat", "consented": False}
+        assert (await c.get("/api/me")).json() == {
+            "login": "octocat",
+            "consented": False,
+            "chatgpt_connected": False,
+            "chatgpt_welcome_pending": False,
+        }
 
     # a renamed account updates the same row
     github.user = GitHubUser(id=583231, login="octocat2", created_at=created)

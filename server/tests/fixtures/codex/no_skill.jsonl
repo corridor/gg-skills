@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"01a23575-a004-7713-b1b1-3e1327269dc7"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I wrote the bicycle haiku."}}
+{"type":"turn.completed","usage":{"input_tokens":7,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":0}}

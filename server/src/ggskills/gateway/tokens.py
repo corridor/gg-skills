@@ -27,6 +27,8 @@ class Usage:
     output_tokens: int
     upstream_errors: int
     cache_read_tokens: int = 0
+    plan_limited: bool = False
+    skill_loaded: bool = False
 
 
 def hash_token(plaintext: str) -> str:
@@ -89,6 +91,14 @@ async def add_upstream_error(session: AsyncSession, token_hash: str) -> None:
     await session.flush()
 
 
+async def mark_plan_limited(session: AsyncSession, token_hash: str) -> None:
+    await session.execute(update(GatewayToken).where(GatewayToken.token_hash == token_hash).values(plan_limited=True))
+
+
+async def mark_skill_loaded(session: AsyncSession, token_hash: str) -> None:
+    await session.execute(update(GatewayToken).where(GatewayToken.token_hash == token_hash).values(skill_loaded=True))
+
+
 async def _usage(session: AsyncSession, *where: ColumnElement[bool]) -> Usage:
     row = (
         await session.execute(
@@ -97,10 +107,12 @@ async def _usage(session: AsyncSession, *where: ColumnElement[bool]) -> Usage:
                 func.coalesce(func.sum(GatewayToken.output_tokens), 0),
                 func.coalesce(func.sum(GatewayToken.upstream_errors), 0),
                 func.coalesce(func.sum(GatewayToken.cache_read_tokens), 0),
+                func.coalesce(func.bool_or(GatewayToken.plan_limited), False),
+                func.coalesce(func.bool_or(GatewayToken.skill_loaded), False),
             ).where(*where)
         )
     ).one()
-    return Usage(int(row[0]), int(row[1]), int(row[2]), int(row[3]))
+    return Usage(int(row[0]), int(row[1]), int(row[2]), int(row[3]), row[4], row[5])
 
 
 async def battle_usage(session: AsyncSession, battle_id: uuid.UUID) -> Usage:

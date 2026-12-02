@@ -32,12 +32,13 @@ const battle = (over: Partial<Battle> = {}): Battle => ({
   harness: "claude-code",
   harness_label: "Claude Code",
   model: "Sonnet 5.5",
+  billing: "corridor",
   task: "Build a landing page",
   turn: 1,
   max_turns: 3,
   is_owner: true,
-  can_vote: true,
-  can_follow_up: true,
+  can_vote: (over.status ?? "ready") === "ready",
+  can_follow_up: (over.status ?? "ready") === "ready",
   events: [
     ev(1, "a", "text", { text: "Alpha answer" }),
     ev(2, "b", "text", { text: "Beta answer" }),
@@ -61,7 +62,9 @@ beforeEach(() => {
     return close;
   });
 });
-afterEach(() => vi.clearAllMocks());
+afterEach(() => vi.resetAllMocks());
+
+const waitForStream = () => waitFor(() => expect(api.openBattleStream).toHaveBeenCalled());
 
 function renderPage() {
   const ctx = { me: { login: "ann", consented: true }, refreshMe: vi.fn(), refreshBattles: vi.fn() };
@@ -137,6 +140,7 @@ test("streamed events are deduped by id", async () => {
   );
   renderPage();
   await screen.findByText("Alpha answer");
+  await waitForStream();
   act(() => {
     emit.event(ev(1, "a", "text", { text: "Alpha answer" }));
     emit.event(ev(2, "b", "text", { text: "Beta answer" }));
@@ -153,6 +157,7 @@ test("a ready status refetches so voting opens", async () => {
   renderPage();
   await screen.findByText("Alpha answer");
   expect(screen.queryByText("Which is better?")).not.toBeInTheDocument();
+  await waitForStream();
   act(() => emit.status({ status: "ready", queue_position: 0 }));
   expect(await screen.findByText("Which is better?")).toBeInTheDocument();
 });
@@ -171,6 +176,7 @@ test("a final status from the stream refetches the battle for the reveal", async
     );
   renderPage();
   await screen.findByText("Which is better?");
+  await waitForStream();
   act(() => emit.status({ status: "voted", queue_position: 0 }));
   expect(await screen.findByText("Renumbered")).toBeInTheDocument();
   expect(screen.queryByText("Alpha answer")).not.toBeInTheDocument();
@@ -181,6 +187,7 @@ test("a dropped connection shows a quiet notice until events resume", async () =
   vi.mocked(api.getBattle).mockResolvedValue(battle({ status: "running", can_vote: false }));
   renderPage();
   await screen.findByText("Alpha answer");
+  await waitForStream();
   act(() => emit.error());
   expect(screen.getByText("Connection lost. Reconnecting…")).toBeInTheDocument();
   act(() => emit.event(ev(5, "a", "text", { text: "More" })));
@@ -249,4 +256,45 @@ test("a sent follow-up refetches and both answers show they're working on the ne
   // turn 1's "done" events don't count for turn 2
   await waitFor(() => expect(screen.getAllByText("Working…")).toHaveLength(2));
   expect(screen.queryByText("Which is better?")).not.toBeInTheDocument();
+});
+
+test("a plan-limited battle links to ChatGPT usage", async () => {
+  vi.mocked(api.getBattle).mockResolvedValue(
+    battle({
+      status: "void",
+      can_vote: false,
+      can_follow_up: false,
+      billing: "chatgpt",
+      failure_reason: "plan_limit",
+    }),
+  );
+  renderPage();
+  expect(await screen.findByText("Usage limit reached")).toBeInTheDocument();
+  expect(screen.getByText(/your ChatGPT plan$/, { exact: false })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Manage usage" })).toHaveAttribute(
+    "href",
+    "https://chatgpt.com/settings/usage",
+  );
+});
+
+test("offers a retry if the final snapshot could not be loaded", async () => {
+  vi.mocked(api.getBattle)
+    .mockResolvedValueOnce(battle({ status: "running", can_vote: false, can_follow_up: false }))
+    .mockRejectedValueOnce(new Error("network"))
+    .mockResolvedValueOnce(
+      battle({
+        status: "voted",
+        can_vote: false,
+        can_follow_up: false,
+        reveal: { skill_side: "a", skill_loaded: true, outcome: "That counts as a win." },
+      }),
+    );
+  renderPage();
+  await screen.findByText("Answer A");
+  await waitForStream();
+  act(() => emit.status({ status: "voted", queue_position: 0 }));
+  const retry = await screen.findByRole("button", { name: "Retry loading battle" });
+  await userEvent.click(retry);
+  expect(await screen.findByText(/Answer A had frontend-design/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Retry loading battle" })).toBeNull();
 });

@@ -5,6 +5,7 @@ import type { Leaderboard, Options } from "../api";
 import { LeaderboardPage } from "./LeaderboardPage";
 
 const options: Options = {
+  siwc_enabled: false,
   harnesses: [
     { id: "claude-code", label: "Claude Code", models: ["Sonnet 5.5"] },
     { id: "codex", label: "Codex", models: ["GPT"] },
@@ -82,6 +83,7 @@ describe("LeaderboardPage", () => {
 
   it("hides Codex when options lack it", async () => {
     mockApi(() => ({ ranked: [entry("a", 0.6)], provisional: [] }), {
+      ...options,
       harnesses: [options.harnesses[0]],
     });
     renderPage();

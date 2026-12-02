@@ -1,10 +1,12 @@
+import { useState } from "react";
 import { NavLink } from "react-router";
-import { type BattleSummary, GITHUB_LOGIN_URL, type Me } from "../api";
+import { type BattleSummary, disconnectChatGPT, GITHUB_LOGIN_URL, type Me } from "../api";
 
 type Props = {
   me: Me | null;
   battles: BattleSummary[];
   onSignOut: () => void;
+  onDisconnect: () => void;
 };
 
 const icon = (children: React.ReactNode) => (
@@ -23,7 +25,23 @@ const icon = (children: React.ReactNode) => (
   </svg>
 );
 
-export function Sidebar({ me, battles, onSignOut }: Props) {
+export function Sidebar({ me, battles, onSignOut, onDisconnect }: Props) {
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [disconnectFailed, setDisconnectFailed] = useState(false);
+
+  const disconnect = async () => {
+    setDisconnecting(true);
+    setDisconnectFailed(false);
+    try {
+      await disconnectChatGPT();
+      onDisconnect();
+    } catch {
+      setDisconnectFailed(true);
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
   return (
     <aside className="sidebar" aria-label="Sidebar">
       <NavLink to="/" className="brand">
@@ -79,6 +97,18 @@ export function Sidebar({ me, battles, onSignOut }: Props) {
         {me ? (
           <>
             <span className="who">Signed in as {me.login}</span>
+            {me.chatgpt_connected && (
+              <>
+                <button type="button" className="btn-outlined" onClick={disconnect} disabled={disconnecting}>
+                  Disconnect ChatGPT
+                </button>
+                {disconnectFailed && (
+                  <p className="error" role="alert">
+                    Couldn't disconnect ChatGPT. Try again.
+                  </p>
+                )}
+              </>
+            )}
             <button type="button" className="btn-outlined" onClick={onSignOut}>
               Sign out
             </button>

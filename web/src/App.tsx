@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { BrowserRouter, Outlet, Route, Routes } from "react-router";
 import { type BattleSummary, getMe, getMyBattles, logout, type Me } from "./api";
+import { ChatGPTWelcome } from "./components/ChatGPTConnect";
 import { Sidebar } from "./components/Sidebar";
 import { BattlePage } from "./pages/BattlePage";
 import { LeaderboardPage } from "./pages/LeaderboardPage";
@@ -41,10 +42,22 @@ function Shell() {
 
   return (
     <div className="shell">
-      <Sidebar me={me} battles={battles} onSignOut={signOut} />
+      <Sidebar
+        me={me}
+        battles={battles}
+        onSignOut={signOut}
+        onDisconnect={() =>
+          setMe((user) => user && { ...user, chatgpt_connected: false, chatgpt_welcome_pending: false })
+        }
+      />
       <main className="content">
         <Outlet context={{ me, refreshMe, refreshBattles } satisfies ShellContext} />
       </main>
+      {me?.chatgpt_welcome_pending && (
+        <ChatGPTWelcome
+          onDismiss={() => setMe((user) => user && { ...user, chatgpt_welcome_pending: false })}
+        />
+      )}
     </div>
   );
 }

@@ -27,9 +27,10 @@ stays off (`GGSKILLS_SIWC_ENABLED=false`) until OpenAI approves Corridor and iss
 | Authorize URL | `https://auth.openai.com/api/accounts/authorize` | `siwc_authorize_url` |
 | Token URL | `https://auth.openai.com/api/accounts/oauth/token` | `siwc_token_url` |
 | Scopes | identity `openid profile email`; plan usage `offline_access resource.invoke chatgpt.tokens.use.direct` | `siwc_scopes` |
+| JWKS | `https://auth.openai.com/.well-known/jwks.json` for the public issuer. Confirm the hosted endpoint with OpenAI. | `siwc_jwks_url` |
 | Resource | `https://api.openai.com/v1` (sent on authorize, code exchange and refresh) | `siwc_resource` |
 | Client ID | issued per integration (partner flow: issued by OpenAI) | `siwc_client_id` |
-| Client secret | none in the public flow; partner flow unknown | `siwc_client_secret` (optional) |
+| Client secret | omitted for a public client. A provisioned confidential client uses HTTP Basic at the token endpoint. | `siwc_client_secret` (optional) |
 | Redirect URI | ours: `{public_url}/auth/chatgpt/callback` (partner flow) | derived from `public_url` |
 
 Authorize request parameters: `client_id`, `response_type=code`, `redirect_uri`, `scope`, `resource`, `state`
@@ -39,7 +40,11 @@ Authorize request parameters: `client_id`, `response_type=code`, `redirect_uri`,
 
 Callback: `error=access_denied` → stop, exchange nothing. Otherwise validate `state`, then POST a form-encoded
 `grant_type=authorization_code` with `client_id`, `code`, `code_verifier`, the same `redirect_uri` and the same
-`resource`. `invalid_grant` → discard the code and start over.
+`resource`. When a confidential client secret is configured, the client authenticates with HTTP Basic. `invalid_grant` → discard the code and start over.
+
+The self-hosted flow uses a stable `ext_agent_host_id` for each runtime host. It is separate from the
+client ID, account subject, and workspace. Whether and how the hosted app must supply it is pending OpenAI
+partner docs.
 
 Token response: `access_token`, `refresh_token` (with `offline_access`), `id_token`, `token_type`, `expires_in`,
 `scope` (space-separated granted scopes), `earliest_refresh_at`.
@@ -47,9 +52,8 @@ Token response: `access_token`, `refresh_token` (with `offline_access`), `id_tok
 Checks before saving a connection:
 - The ID token's `iss` is `https://auth.openai.com`, `aud` is our client ID, it isn't expired, and its `nonce`
   matches the one saved for this attempt. Its `sub` is the account identity.
-- **Before enabling in production:** also verify the ID token's signature against OpenAI's published JWKS (the docs
-  require it; the JWKS URL for the partner flow is pending). gg-skills currently checks the claims only, on a token
-  received directly from the token endpoint over TLS.
+- gg-skills verifies the ID token’s RS256 signature against the configured JWKS over HTTPS. An enabled deployment
+  requires a client ID, trusted JWKS URL, and valid Fernet key.
 - The granted scopes include `chatgpt.tokens.use.direct`. Without it, plan usage is not enabled: don't connect.
 
 ## Tokens
@@ -89,3 +93,5 @@ CLI's shell and patch tools are client-side function tools, which are supported.
   link to https://chatgpt.com/settings/usage.
 - On a usage-limit error, show **Usage limit reached** with **Manage usage** as the primary action.
 - After the first sign-in, a one-time confirmation: **You're using your ChatGPT plan** with **Got it**.
+
+References: [Registration and sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), [Website integration](https://developers.openai.com/siwc/website), [Token reference](https://developers.openai.com/siwc/token-sharing-open-source/token-reference), [Errors and recovery](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery), [UI/UX guidelines](https://developers.openai.com/siwc/ui-ux-guidelines).

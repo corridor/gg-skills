@@ -395,6 +395,40 @@ a:hover {
   background: var(--surface-medium);
 }
 
+/* ChatGPT billing */
+.chatgpt-connect {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 12px;
+}
+.chatgpt-sign-in {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: #000;
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+}
+.chatgpt-sign-in:hover {
+  background: #222;
+  color: #fff;
+}
+.chatgpt-welcome {
+  width: calc(100% - 32px);
+  border: 1px solid var(--outline-low);
+  color: var(--text-high);
+}
+.chatgpt-welcome::backdrop {
+  background: rgb(0 0 0 / 40%);
+}
+
 /* Consent dialog */
 .scrim {
   position: fixed;

@@ -16,7 +16,10 @@ const skill: Skill = {
   description: null,
   example_tasks: [],
 };
-const options: Options = { harnesses: [{ id: "claude-code", label: "Claude Code", models: ["Sonnet 5.5"] }] };
+const options: Options = {
+  siwc_enabled: false,
+  harnesses: [{ id: "claude-code", label: "Claude Code", models: ["Sonnet 5.5"] }],
+};
 
 type Reply = { status: number; body?: unknown };
 type Handler = (url: string, init?: RequestInit) => Reply;
@@ -39,7 +42,9 @@ function mockApi(onBattle: Handler, extra: Record<string, Reply> = {}) {
   return calls;
 }
 
-function renderStart(me: Me | null = { login: "ann", consented: true }) {
+function renderStart(
+  me: Me | null = { login: "ann", consented: true, chatgpt_connected: false, chatgpt_welcome_pending: false },
+) {
   const ctx = { me, refreshMe: vi.fn(), refreshBattles: vi.fn() };
   render(
     <MemoryRouter>

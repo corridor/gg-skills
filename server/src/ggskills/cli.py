@@ -73,7 +73,8 @@ def api_cmd(port: Annotated[int, typer.Option("--port")] = 8080) -> None:
         LocalFileStore(Path(settings.files_dir)),
         github,
     )
-    uvicorn.run(api, host="0.0.0.0", port=port)
+    # OAuth callback query strings contain short-lived authorization codes.
+    uvicorn.run(api, host="0.0.0.0", port=port, access_log=not settings.siwc_enabled)
 
 
 @battle.command("hide")

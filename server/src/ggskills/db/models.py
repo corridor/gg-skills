@@ -49,6 +49,7 @@ class User(Base):
     login: Mapped[str] = mapped_column(String)
     github_created_at: Mapped[datetime]
     is_admin: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    chatgpt_welcome_seen: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     consented_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = _created_at()
 
@@ -240,5 +241,6 @@ class GatewayToken(Base):
     upstream_errors: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     # the visitor's ChatGPT plan hit its usage limit on this token (ChatGPT-billed battles)
     plan_limited: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    skill_loaded: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     token_cap: Mapped[int] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = _created_at()

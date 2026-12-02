@@ -14,6 +14,7 @@ const skill = (id: string, name: string, example: string): Skill => ({
 });
 const skills = [skill("s1", "alpha", "Alpha example task"), skill("s2", "beta", "Beta example task")];
 const options: Options = {
+  siwc_enabled: false,
   harnesses: [{ id: "claude-code", label: "Claude Code", models: ["Sonnet 5.5", "Opus 5.5"] }],
 };
 

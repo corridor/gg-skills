@@ -1,8 +1,14 @@
+from typing import Self
+
+from cryptography.fernet import Fernet
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="GGSKILLS_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="GGSKILLS_", env_file=".env", extra="ignore", hide_input_in_errors=True
+    )
 
     database_url: str
     secret_key: str
@@ -37,6 +43,7 @@ class Settings(BaseSettings):
     siwc_client_secret: str = ""
     siwc_authorize_url: str = "https://auth.openai.com/api/accounts/authorize"
     siwc_token_url: str = "https://auth.openai.com/api/accounts/oauth/token"
+    siwc_jwks_url: str = ""
     siwc_issuer: str = "https://auth.openai.com"
     siwc_scopes: list[str] = [
         "openid",
@@ -49,3 +56,16 @@ class Settings(BaseSettings):
     siwc_resource: str = "https://api.openai.com/v1"
     # a Fernet key; required when siwc_enabled, since visitors' ChatGPT tokens are stored encrypted with it
     token_encryption_key: str = ""
+
+    @model_validator(mode="after")
+    def validate_siwc(self) -> Self:
+        if self.siwc_enabled:
+            try:
+                Fernet(self.token_encryption_key.encode())
+            except ValueError:
+                raise ValueError("GGSKILLS_TOKEN_ENCRYPTION_KEY must be a Fernet key") from None
+            if not self.siwc_client_id or not self.siwc_jwks_url.startswith("https://"):
+                raise ValueError("Sign in with ChatGPT requires a client ID and HTTPS GGSKILLS_SIWC_JWKS_URL")
+            if not all(url.startswith("https://") for url in (self.siwc_authorize_url, self.siwc_token_url)):
+                raise ValueError("ChatGPT authorization and token endpoints must use HTTPS")
+        return self

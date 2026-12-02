@@ -5,12 +5,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
-from ggskills.api import auth, battles, catalog
+from ggskills.api import auth, battles, catalog, siwc
 from ggskills.api.auth import GitHubOAuth, Sessionmaker
 from ggskills.battles.files import FileStore
 from ggskills.config import Settings
 from ggskills.harness.registry import harnesses
 from ggskills.moderation import Moderator
+from ggskills.siwc.oauth import SIWCClient
 
 MIN_SECRET_KEY_CHARS = 32
 SESSION_COOKIE = "ggs"
@@ -22,6 +23,8 @@ def create_app(
     moderator: Moderator,
     files: FileStore,
     github_oauth: GitHubOAuth,
+    *,
+    siwc_client: SIWCClient | None = None,
 ) -> FastAPI:
     if len(settings.secret_key) < MIN_SECRET_KEY_CHARS:
         raise ValueError(
@@ -45,6 +48,7 @@ def create_app(
         return JSONResponse({"error": "invalid_request", "fields": fields}, status_code=400)
 
     app.include_router(auth.router(settings, sessionmaker, github_oauth))
-    app.include_router(catalog.router(sessionmaker, registry))
+    app.include_router(siwc.router(settings, sessionmaker, siwc_client or SIWCClient(settings)))
+    app.include_router(catalog.router(sessionmaker, registry, siwc_enabled=settings.siwc_enabled))
     app.include_router(battles.router(settings, sessionmaker, moderator, files, registry))
     return app

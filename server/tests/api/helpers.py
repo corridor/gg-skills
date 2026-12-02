@@ -14,6 +14,7 @@ from ggskills.api.auth import GitHubUser
 from ggskills.config import Settings
 from ggskills.db.models import Battle, BattleEvent, Skill, SkillVersion, User
 from ggskills.moderation import ModerationResult
+from ggskills.siwc.oauth import SIWCClient
 
 SECRET = "test-secret-key-" + "x" * 32
 PUBLIC_URL = "http://web.test"
@@ -94,12 +95,13 @@ class Api:
         moderator: FakeModerator | None = None,
         files: MemoryFileStore | None = None,
         github: FakeGitHub | None = None,
+        siwc: SIWCClient | None = None,
     ) -> None:
         self.settings = settings or api_settings()
         self.moderator = moderator or FakeModerator()
         self.files = files or MemoryFileStore()
         self.github = github or FakeGitHub()
-        self.app = create_app(self.settings, sessionmaker, self.moderator, self.files, self.github)
+        self.app = create_app(self.settings, sessionmaker, self.moderator, self.files, self.github, siwc_client=siwc)
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://testserver")

@@ -1,7 +1,13 @@
-export type Me = { login: string; consented: boolean };
+export type Me = {
+  login: string;
+  consented: boolean;
+  chatgpt_connected: boolean;
+  chatgpt_welcome_pending: boolean;
+};
 
 export type Harness = { id: string; label: string; models: string[] };
-export type Options = { harnesses: Harness[] };
+export type Options = { harnesses: Harness[]; siwc_enabled: boolean };
+export type Billing = "corridor" | "chatgpt";
 
 export type Skill = {
   id: string;
@@ -35,6 +41,7 @@ export type Battle = {
   harness: string;
   harness_label: string;
   model: string;
+  billing: Billing;
   task: string;
   turn: number;
   max_turns: number;
@@ -63,7 +70,7 @@ export type RankedEntry = {
 export type ProvisionalEntry = { name: string; repo: string; results: number; needed: number };
 export type Leaderboard = { ranked: RankedEntry[]; provisional: ProvisionalEntry[] };
 
-export type NewBattle = { skill_id: string; harness: string; model: string; task: string };
+export type NewBattle = { skill_id: string; harness: string; model: string; task: string; billing?: Billing };
 
 export class ApiError extends Error {
   readonly status: number;
@@ -112,6 +119,8 @@ const post = <T>(path: string, data?: unknown) =>
   request<T>(path, { method: "POST", body: data === undefined ? undefined : JSON.stringify(data) });
 
 export const getMe = () => request<Me>("/api/me");
+export const disconnectChatGPT = () => request<void>("/api/me/chatgpt", { method: "DELETE" });
+export const acknowledgeChatGPTWelcome = () => post<void>("/api/me/chatgpt/welcome");
 export const giveConsent = () => post<void>("/api/me/consent");
 export const getOptions = () => request<Options>("/api/options");
 export const getSkills = (q = "", limit = 20, signal?: AbortSignal) =>
@@ -132,6 +141,8 @@ export const battleFileUrl = (id: string, side: Side, path: string) =>
   `/api/battles/${encodeURIComponent(id)}/files/${side}/${path.split("/").map(encodeURIComponent).join("/")}`;
 
 export const GITHUB_LOGIN_URL = "/auth/github/login";
+export const CHATGPT_LOGIN_URL = "/auth/chatgpt/login";
+export const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
 
 /** Sends the browser to GitHub sign-in. */
 export const signIn = () => window.location.assign(GITHUB_LOGIN_URL);
