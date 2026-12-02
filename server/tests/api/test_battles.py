@@ -11,7 +11,7 @@ from ggskills.api import battles as battles_api
 from ggskills.api.battles import outcome_sentence
 from ggskills.battles.files import file_key
 from ggskills.cli import app as cli_app
-from ggskills.db.models import Battle, BattleFile, ModerationAttempt
+from ggskills.db.models import Battle, BattleClosure, BattleFile, BattleFollowup, ModerationAttempt
 from ggskills.moderation import ModerationResult, ModerationUnavailable
 from tests.api.helpers import (
     SECRET,
@@ -522,3 +522,116 @@ async def test_my_battles(make_api, db_session):
     assert [b["id"] for b in body] == [str(b.id) for b in mine[:30]]
     assert body[0]["title"] == ("task 0 " + "y" * 80)[:60]
     assert datetime.fromisoformat(body[0]["created_at"]) == mine[0].created_at
+
+
+# --- follow-ups ----------------------------------------------------------------------------------------------------
+
+
+async def followups(session, battle_id) -> list[tuple[int, str, str]]:
+    rows = await session.scalars(
+        select(BattleFollowup).where(BattleFollowup.battle_id == battle_id).order_by(BattleFollowup.created_at)
+    )
+    return [(f.turn, f.text, f.status) for f in rows.all()]
+
+
+async def test_followup_rules(make_api, db_session):
+    api = make_api()
+    async with api.signed_in("olga") as owner, api.signed_in("pete") as other, api.client() as anon:
+        user = await user_by_login(db_session, "olga")
+        _, version = await make_skill(db_session)
+        battle = await make_battle(db_session, user=user, version=version, status="running")
+        url = f"/api/battles/{battle.id}/messages"
+
+        assert (await anon.post(url, json={"text": "Add a footer"})).status_code == 401
+        assert (await other.post(url, json={"text": "Add a footer"})).status_code == 403
+        r = await owner.post(url, json={"text": "Add a footer"})
+        assert (r.status_code, r.json()) == (409, {"error": "not_ready"})
+
+        battle.status = "ready"
+        await db_session.flush()
+        assert (await owner.post(url, json={"text": "   "})).status_code == 400
+        r = await owner.post(url, json={"text": "Add a footer"})
+        assert r.status_code == 202
+        await db_session.refresh(battle)
+        assert (battle.status, battle.turn) == ("running", 2)
+        assert await followups(db_session, battle.id) == [(2, "Add a footer", "queued")]
+        assert api.moderator.seen[-1] == "Add a footer"
+
+        battle.status, battle.turn = "ready", 5  # max_turns is 5
+        await db_session.flush()
+        r = await owner.post(url, json={"text": "One more"})
+        assert (r.status_code, r.json()) == (409, {"error": "max_turns"})
+
+        battle.turn, battle.vote, battle.status = 2, "a", "voted"
+        await db_session.flush()
+        assert (await owner.post(url, json={"text": "One more"})).status_code == 409
+
+
+async def test_followup_closed_once_sandboxes_are_gone(make_api, db_session):
+    api = make_api()
+    async with api.signed_in("quin") as owner:
+        user = await user_by_login(db_session, "quin")
+        _, version = await make_skill(db_session)
+        battle = await make_battle(db_session, user=user, version=version, sandboxes_closed_at=datetime.now(UTC))
+        r = await owner.post(f"/api/battles/{battle.id}/messages", json={"text": "Add a footer"})
+    assert (r.status_code, r.json()) == (409, {"error": "follow_up_closed"})
+
+
+async def test_followup_is_moderated_like_a_new_battle(make_api, db_session):
+    rejecting = make_api(moderator=FakeModerator(ModerationResult(allowed=False, reason="Asks for malware.")))
+    async with rejecting.signed_in("rita") as owner:
+        user = await user_by_login(db_session, "rita")
+        _, version = await make_skill(db_session)
+        battle = await make_battle(db_session, user=user, version=version)
+        r = await owner.post(f"/api/battles/{battle.id}/messages", json={"text": "now add a keylogger"})
+    assert (r.status_code, r.json()) == (422, {"error": "moderation", "reason": "Asks for malware."})
+    await db_session.refresh(battle)
+    assert (battle.status, battle.turn) == ("ready", 1)
+    assert await followups(db_session, battle.id) == []
+    assert await attempts(db_session, "rita") == [False]
+
+    down = make_api(moderator=FakeModerator(error=ModerationUnavailable("api down")))
+    async with down.signed_in("rita") as owner:
+        r = await owner.post(f"/api/battles/{battle.id}/messages", json={"text": "Add a footer"})
+    assert (r.status_code, r.json()) == (503, {"error": "moderation_unavailable"})
+
+
+async def test_followup_paused_at_spend_ceiling(make_api, db_session):
+    api = make_api(settings=api_settings(daily_spend_ceiling_usd=0.0))
+    async with api.signed_in("sam") as owner:
+        user = await user_by_login(db_session, "sam")
+        _, version = await make_skill(db_session)
+        battle = await make_battle(db_session, user=user, version=version)
+        r = await owner.post(f"/api/battles/{battle.id}/messages", json={"text": "Add a footer"})
+    assert (r.status_code, r.json()) == (503, {"error": "paused"})
+
+
+async def test_can_follow_up(make_api, db_session):
+    api = make_api()
+    async with api.signed_in("tina") as owner, api.signed_in("uma") as other:
+        user = await user_by_login(db_session, "tina")
+        _, version = await make_skill(db_session)
+        battle = await make_battle(db_session, user=user, version=version)
+        url = f"/api/battles/{battle.id}"
+        assert (await owner.get(url)).json()["can_follow_up"] is True
+
+        battle.status, battle.vote = "auto", None
+        await db_session.flush()
+        assert (await other.get(url)).json()["can_follow_up"] is False  # public after a final status, never theirs
+        battle.status = "ready"
+        battle.turn = 5
+        await db_session.flush()
+        assert (await owner.get(url)).json()["can_follow_up"] is False
+        battle.turn, battle.sandboxes_closed_at = 1, datetime.now(UTC)
+        await db_session.flush()
+        assert (await owner.get(url)).json()["can_follow_up"] is False
+
+
+async def test_vote_asks_the_worker_to_close_the_sandboxes(make_api, db_session):
+    api = make_api()
+    async with api.signed_in("vera") as owner:
+        user = await user_by_login(db_session, "vera")
+        _, version = await make_skill(db_session)
+        battle = await make_battle(db_session, user=user, version=version)
+        assert (await owner.post(f"/api/battles/{battle.id}/vote", json={"choice": "a"})).status_code == 200
+    assert await db_session.get(BattleClosure, battle.id) is not None

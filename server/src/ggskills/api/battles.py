@@ -23,7 +23,17 @@ from ggskills.api.auth import Sessionmaker, current_user, error_response
 from ggskills.battles.files import FileStore
 from ggskills.battles.rules import Side, is_counted, result_from_vote, visible_events
 from ggskills.config import Settings
-from ggskills.db.models import Battle, BattleEvent, BattleFile, ModerationAttempt, Skill, SkillVersion, User
+from ggskills.db.models import (
+    Battle,
+    BattleClosure,
+    BattleEvent,
+    BattleFile,
+    BattleFollowup,
+    ModerationAttempt,
+    Skill,
+    SkillVersion,
+    User,
+)
 from ggskills.harness.base import Harness
 from ggskills.moderation import ModerationUnavailable, Moderator
 from ggskills.worker import paused, queue_position
@@ -56,6 +66,10 @@ class NewBattle(BaseModel):
 
 class VoteBody(BaseModel):
     choice: Literal["a", "b", "tie", "bad"]
+
+
+class FollowUpBody(BaseModel):
+    text: str
 
 
 def outcome_sentence(result: str | None, skill_name: str) -> str | None:
@@ -103,6 +117,17 @@ def _last_event_id(raw: str | None) -> int:
     return value if value <= MAX_LAST_EVENT_ID else 0
 
 
+def _open_for_follow_up(battle: Battle, settings: Settings) -> str | None:
+    """None if the battle can take a follow-up now, else the 409 error code saying why not."""
+    if battle.status != "ready" or battle.vote is not None:
+        return "not_ready"
+    if battle.turn >= settings.max_turns:
+        return "max_turns"
+    if battle.sandboxes_closed_at is not None:
+        return "follow_up_closed"
+    return None
+
+
 def _not_found() -> JSONResponse:
     return error_response(404, "not_found")
 
@@ -145,6 +170,7 @@ def router(
             "max_turns": settings.max_turns,
             "is_owner": is_owner,
             "can_vote": is_owner and battle.status == "ready" and battle.vote is None,
+            "can_follow_up": is_owner and _open_for_follow_up(battle, settings) is None,
             "events": numbered(rows, revealed=revealed),
             "files": {side: [f.path for f in made if f.side == side] for side in SIDES},
             "failure_side": failure_side if failure_side in SIDES else None,
@@ -177,6 +203,27 @@ def router(
         )
         return int(count or 0)
 
+    async def screen(session: AsyncSession, user: User, text: str) -> Response | ModerationAttempt:
+        """Runs `text` past moderation; returns the error response, or the (still not allowed) attempt to mark allowed.
+
+        Every moderation call is a model call and a rejected text makes nothing, so attempts have their own daily
+        cap. The attempt is recorded before the call (as not allowed until a verdict says so), under the user's row
+        lock, so parallel requests can't both pass the count. The lock is released (committed) before the call.
+        """
+        await session.execute(select(User.id).where(User.id == user.id).with_for_update())
+        if await moderated_today(session, user.id) >= settings.moderation_attempts_per_day:
+            return error_response(429, "daily_limit")
+        attempt = ModerationAttempt(user_id=user.id, allowed=False)
+        session.add(attempt)
+        await session.commit()
+        try:
+            verdict = await moderator.check(text)
+        except ModerationUnavailable:
+            return error_response(503, "moderation_unavailable")
+        if not verdict.allowed:
+            return error_response(422, "moderation", reason=verdict.reason)
+        return attempt
+
     @r.post("/api/battles")
     async def create_battle(request: Request, body: NewBattle) -> Response:
         async with sessionmaker() as session:
@@ -205,23 +252,9 @@ def router(
             if await paused(session, settings):
                 return error_response(503, "paused")
 
-            # Every moderation call is a model call and a rejected task makes no battle, so attempts have their
-            # own daily cap. The attempt is recorded before the call (as not allowed until a verdict says so),
-            # under the user's row lock, so parallel requests can't both pass the count.
-            await session.execute(select(User.id).where(User.id == user.id).with_for_update())
-            if await moderated_today(session, user.id) >= settings.moderation_attempts_per_day:
-                return error_response(429, "daily_limit")
-            attempt = ModerationAttempt(user_id=user.id, allowed=False)
-            session.add(attempt)
-            # commit, releasing the lock, rather than hold a transaction open across the moderation call
-            await session.commit()
-
-            try:
-                verdict = await moderator.check(body.task)
-            except ModerationUnavailable:
-                return error_response(503, "moderation_unavailable")
-            if not verdict.allowed:
-                return error_response(422, "moderation", reason=verdict.reason)
+            attempt = await screen(session, user, body.task)
+            if isinstance(attempt, Response):
+                return attempt
             attempt.allowed = True
 
             # Lock the user's row and count again, so two starts at once can't both slip under the cap.
@@ -284,8 +317,51 @@ def router(
                 now=datetime.now(UTC),
             )
             battle.status = "voted"
+            # the battle is over: ask the worker holding its sandboxes to shut them down
+            await session.merge(BattleClosure(battle_id=battle.id))
             await session.commit()
             return JSONResponse(await battle_json(session, battle, user), headers=NO_STORE)
+
+    @r.post("/api/battles/{battle_id}/messages")
+    async def follow_up(request: Request, battle_id: str, body: FollowUpBody) -> Response:
+        """Sends the same follow-up message to both sides; the worker runs it like a battle."""
+        parsed = _parse_id(battle_id)
+        async with sessionmaker() as session:
+            user = await current_user(request, session)
+            if user is None:
+                return error_response(401, "login_required")
+            if parsed is None:
+                return _not_found()
+            battle = await session.get(Battle, parsed, populate_existing=True)
+            if battle is None:
+                return _not_found()
+            if battle.user_id != user.id:
+                return error_response(403, "not_owner")
+            text = body.text.strip()
+            if not text or len(text) > MAX_TASK_CHARS:
+                return error_response(400, "invalid_message")
+            closed = _open_for_follow_up(battle, settings)
+            if closed is not None:
+                return error_response(409, closed)
+            if await paused(session, settings):
+                return error_response(503, "paused")
+
+            attempt = await screen(session, user, text)
+            if isinstance(attempt, Response):
+                return attempt
+            attempt.allowed = True
+
+            # Lock the battle and check again: a vote or another follow-up may have landed during moderation.
+            battle = await session.get(Battle, parsed, with_for_update=True, populate_existing=True)
+            closed = _open_for_follow_up(battle, settings) if battle is not None else "not_ready"
+            if battle is None or closed is not None:
+                await session.commit()  # keeps the attempt's verdict
+                return error_response(409, closed or "not_ready")
+            battle.turn += 1
+            battle.status = "running"
+            session.add(BattleFollowup(battle_id=battle.id, turn=battle.turn, text=text))
+            await session.commit()
+            return JSONResponse({"turn": battle.turn}, status_code=202)
 
     async def follow(
         battle_id: uuid.UUID, user_id: uuid.UUID | None, resume_after: int
