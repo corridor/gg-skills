@@ -1,6 +1,6 @@
 """Gemini CLI in headless JSONL mode, authenticated with a per-side gateway token."""
 
-from ggskills.harness.events import Event, decode_line, mentions_skill_dir
+from ggskills.harness.events import QUIET_SKILL, Event, decode_line, mentions_skill_dir, tool_input, tool_output
 
 SANDBOX_GEMINI_VERSION = "0.72.0"
 
@@ -27,7 +27,7 @@ class Gemini:
 
     def first_turn_argv(self, task: str, skill_name: str | None, model_id: str) -> list[str]:
         prompt = (
-            f"Activate the {skill_name} skill before starting, then complete this task:\n\n{task}"
+            f"Activate the {skill_name} skill before starting, then complete this task:\n\n{task}{QUIET_SKILL}"
             if skill_name
             else task
         )
@@ -61,14 +61,22 @@ class Gemini:
                     )
                 ]
             case "message" if data.get("role") == "assistant" and isinstance(data.get("content"), str):
-                return [Event("text", {"text": data["content"]}, hidden)]
+                # Streamed chunks carry delta: true; the runner joins them into one text event.
+                kind = "text_delta" if data.get("delta") else "text"
+                return [Event(kind, {"text": data["content"]}, hidden)]
             case "tool_use":
                 tool = data.get("tool_name", "")
                 params = data.get("parameters")
                 args = params if isinstance(params, dict) else {}
                 summary = args.get("file_path") or args.get("command") or tool
                 activation = tool == "activate_skill" and args.get("name") == skill_name
-                return [Event("tool_call", {"tool": tool, "summary": summary}, hidden or activation)]
+                payload = {
+                    "tool": tool,
+                    "summary": summary,
+                    "call_id": str(data.get("tool_id") or ""),
+                    "input": tool_input(args),
+                }
+                return [Event("tool_call", payload, hidden or activation)]
             case "tool_result":
                 failed = data.get("status") != "success" or bool(data.get("error"))
                 output = data.get("output")
@@ -77,7 +85,14 @@ class Gemini:
                     and isinstance(output, str)
                     and output.startswith(f"Skill **{skill_name}** activated. Resources loaded from `{directory}`:")
                 )
-                events = [Event("tool_result", {"is_error": failed}, hidden or activated)]
+                error = data.get("error")
+                shown = output if isinstance(output, str) else error.get("message") if isinstance(error, dict) else ""
+                payload = {
+                    "is_error": failed,
+                    "call_id": str(data.get("tool_id") or ""),
+                    "output": tool_output(shown),
+                }
+                events = [Event("tool_result", payload, hidden or activated)]
                 if activated and not failed:
                     events.append(Event("skill_loaded", {"skill": skill_name}, True))
                 return events

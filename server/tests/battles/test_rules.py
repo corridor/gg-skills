@@ -6,8 +6,10 @@ from ggskills.battles.rules import (
     SideOutcome,
     classify_outcome,
     is_counted,
+    mask_skill,
     name_leaked,
     result_from_vote,
+    skill_name_pattern,
     visible_events,
 )
 from ggskills.db.models import BattleEvent
@@ -151,3 +153,31 @@ def test_name_leaked_ignores_binary_files():
     # not valid UTF-8, so nothing the visitor reads as text
     blob = b"\x89PNG\r\n\x1a\n\xff\xfe frontend-design \x00\xff"
     assert name_leaked([], "frontend-design", {"logo.png": blob}) is False
+
+
+def test_name_leaked_in_tool_inputs_outputs_and_split_stream_chunks():
+    name = "frontend-design"
+    call = row("tool_call", tool="Write", summary="index.html", input={"content": "<!-- frontend-design -->"})
+    assert name_leaked([call], name) is True
+    assert name_leaked([row("tool_result", is_error=False, output="frontend-design loaded")], name) is True
+    split = [row("text_delta", text="Using front"), row("text_delta", text="end-design now")]
+    assert name_leaked(split, name) is True
+    other_sides = [row("text_delta", text="Using front"), row("text_delta", side="b", text="end-design now")]
+    assert name_leaked(other_sides, name) is False
+    assert name_leaked([row("tool_result", hidden=True, output="frontend-design")], name) is False
+
+
+def test_mask_skill_matches_the_name_as_a_word_in_any_form():
+    pattern = skill_name_pattern("frontend-design")
+    text = "Using Frontend Design (frontend_design) from skills/frontend-design/SKILL.md; not frontend-designer."
+    assert mask_skill(text, pattern) == "Using [skill] ([skill]) from skills/[skill]/SKILL.md; not frontend-designer."
+    tdd = skill_name_pattern("tdd")
+    payload = {"title": "Activating TDD Skill", "input": {"command": "npm test"}, "n": 3, "list": ["tdd cycle"]}
+    assert mask_skill(payload, tdd) == {
+        "title": "Activating [skill] Skill",
+        "input": {"command": "npm test"},
+        "n": 3,
+        "list": ["[skill] cycle"],
+    }
+    assert mask_skill("Stdd and tdds stay", tdd) == "Stdd and tdds stay"
+    assert mask_skill("x", None) == "x"

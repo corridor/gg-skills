@@ -18,7 +18,9 @@ import {
 import { AnswerColumn } from "../components/AnswerColumn";
 import { ChatGPTSignIn } from "../components/ChatGPTConnect";
 import { ConsentDialog } from "../components/ConsentDialog";
+import { FileCanvas } from "../components/FileCanvas";
 import { FollowUpBox } from "../components/FollowUpBox";
+import { SourceLink } from "../components/SourceLink";
 import { VoteBar } from "../components/VoteBar";
 import { errorMessage } from "./StartPage";
 
@@ -46,6 +48,11 @@ export function BattlePage() {
   const [rerunning, setRerunning] = useState(false);
   const [consent, setConsent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [canvas, setCanvas] = useState<{ side: Side; path: string } | null>(null);
+  const closeCanvas = useCallback(() => setCanvas(null), []);
+  // A file panel belongs to one battle.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset when the battle id changes
+  useEffect(() => setCanvas(null), [id]);
   const statusRef = useRef<string | null>(null);
   const seq = useRef(0);
 
@@ -209,10 +216,10 @@ export function BattlePage() {
   const column = (side: Side) => (
     <AnswerColumn
       label={side === "a" ? "Answer A" : "Answer B"}
-      side={side}
-      battleId={battle.id}
       events={sideEvents(battle.events, side)}
       files={battle.files[side]}
+      openFile={canvas?.side === side ? canvas.path : null}
+      onOpenFile={(path) => setCanvas({ side, path })}
       tag={tagFor(side)}
       failed={battle.status === "auto" && battle.failure_side === side}
       working={running && !finished(sideEvents(currentTurn(battle), side))}
@@ -221,9 +228,10 @@ export function BattlePage() {
   const other = reveal ? (reveal.skill_side === "a" ? "B" : "A") : "";
 
   return (
-    <div className="battle">
+    <div className={canvas ? "battle with-canvas" : "battle"}>
       <div className="battle-head">
         <span className="battle-skill">{battle.skill.name}</span>
+        <SourceLink href={battle.skill.source_url} name={battle.skill.name} />
         <span className="muted">
           {battle.harness_label} · {battle.model}
           {battle.billing === "chatgpt" && " · your ChatGPT plan"}
@@ -309,6 +317,17 @@ export function BattlePage() {
         <FollowUpBox battleId={id} onSent={() => void refetch()} onConflict={() => void refetch()} />
       )}
       {consent && <ConsentDialog busy={rerunning} onAgree={agree} onCancel={() => setConsent(false)} />}
+      {canvas && (
+        <FileCanvas
+          battleId={battle.id}
+          side={canvas.side}
+          path={canvas.path}
+          files={battle.files[canvas.side]}
+          previewBase={battle.preview?.[canvas.side]}
+          onSelect={(path) => setCanvas({ side: canvas.side, path })}
+          onClose={closeCanvas}
+        />
+      )}
     </div>
   );
 }

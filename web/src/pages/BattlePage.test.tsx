@@ -28,7 +28,7 @@ const battle = (over: Partial<Battle> = {}): Battle => ({
   id: "b1",
   status: "ready",
   queue_position: 0,
-  skill: { id: "s1", name: "frontend-design", repo: "org/fd" },
+  skill: { id: "s1", name: "frontend-design", repo: "org/fd", source_url: "https://github.com/org/fd" },
   harness: "claude-code",
   harness_label: "Claude Code",
   model: "Sonnet 5.5",

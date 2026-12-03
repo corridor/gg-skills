@@ -1,5 +1,5 @@
 {
-  "name": "gg-skills-web",
+  "name": "gg-playground-web",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -11,9 +11,22 @@
   },
   "dependencies": {
     "@fontsource/dm-sans": "5.3.0",
+    "fflate": "0.8.3",
+    "hast-util-to-text": "4.0.5",
+    "highlight.js": "11.11.2",
+    "katex": "0.19.1",
+    "lowlight": "3.3.0",
+    "mammoth": "1.13.0",
+    "pdfjs-dist": "6.5.438",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-router": "8.5.3"
+    "react-markdown": "10.1.0",
+    "react-router": "8.5.3",
+    "read-excel-file": "9.3.20",
+    "rehype-katex": "7.0.1",
+    "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0",
+    "unist-util-visit": "5.2.0"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
@@ -21,6 +34,7 @@
     "@testing-library/jest-dom": "8.0.0",
     "@testing-library/react": "16.3.3",
     "@testing-library/user-event": "14.6.13",
+    "@types/hast": "3.0.5",
     "@types/node": "26.6.11",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",

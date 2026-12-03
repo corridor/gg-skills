@@ -1,7 +1,9 @@
-from ggskills.harness.events import Event, decode_line, mentions_skill_dir
+from ggskills.harness.events import QUIET_SKILL, Event, decode_line, mentions_skill_dir, tool_input, tool_output
 
 SKILLS_DIR = "/home/agent/.claude/skills"
 PERMISSION_FLAGS = ["--permission-mode", "bypassPermissions"]
+# Streams text as the model writes it (stream_event lines), ahead of each finished assistant message.
+PARTIAL_FLAGS = ["--include-partial-messages"]
 
 
 class ClaudeCode:
@@ -17,13 +19,14 @@ class ClaudeCode:
         return f"{SKILLS_DIR}/{skill_name}"
 
     def first_turn_argv(self, task: str, skill_name: str | None, model_id: str) -> list[str]:
-        prompt = f"/{skill_name} {task}" if skill_name else task
+        prompt = f"/{skill_name} {task}{QUIET_SKILL}" if skill_name else task
         return [
             "claude",
             "-p",
             "--output-format",
             "stream-json",
             "--verbose",
+            *PARTIAL_FLAGS,
             "--model",
             model_id,
             *PERMISSION_FLAGS,
@@ -40,6 +43,7 @@ class ClaudeCode:
             "--output-format",
             "stream-json",
             "--verbose",
+            *PARTIAL_FLAGS,
             "--model",
             model_id,
             *PERMISSION_FLAGS,
@@ -70,6 +74,19 @@ class ClaudeCode:
                 if data.get("is_error") or data.get("subtype") != "success":
                     return [Event("error", {"message": "Claude Code did not complete the turn."}, hidden)]
                 return [Event("done", {"duration_ms": data.get("duration_ms")}, hidden)]
+            case "stream_event":
+                event = data.get("event")
+                delta = event.get("delta") if isinstance(event, dict) else None
+                if (
+                    isinstance(event, dict)
+                    and event.get("type") == "content_block_delta"
+                    and isinstance(delta, dict)
+                    and delta.get("type") == "text_delta"
+                    and isinstance(delta.get("text"), str)
+                    and delta["text"]
+                ):
+                    return [Event("text_delta", {"text": delta["text"]}, hidden)]
+                return []
             case "assistant" | "user":
                 pass
             case _:
@@ -92,10 +109,21 @@ class ClaudeCode:
                     args = args if isinstance(args, dict) else {}
                     summary = args.get("file_path") or args.get("command") or tool
                     skill_tool = tool == "Skill" and skill_name is not None and args.get("skill") == skill_name
-                    events.append(Event("tool_call", {"tool": tool, "summary": summary}, hidden or skill_tool))
+                    payload = {
+                        "tool": tool,
+                        "summary": summary,
+                        "call_id": str(block.get("id") or ""),
+                        "input": tool_input(args),
+                    }
+                    events.append(Event("tool_call", payload, hidden or skill_tool))
                 case "tool_result":
                     is_error = bool(block.get("is_error"))
-                    events.append(Event("tool_result", {"is_error": is_error}, hidden))
+                    payload = {
+                        "is_error": is_error,
+                        "call_id": str(block.get("tool_use_id") or ""),
+                        "output": tool_output(block.get("content")),
+                    }
+                    events.append(Event("tool_result", payload, hidden))
                     result = data.get("tool_use_result")
                     file = result.get("file") if isinstance(result, dict) else None
                     if (

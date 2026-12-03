@@ -1,9 +1,10 @@
 """Pure battle rules: no I/O, no database access."""
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from ggskills.db.models import BattleEvent
 
@@ -53,6 +54,31 @@ def is_counted(
     )
 
 
+SKILL_MASK = "[skill]"
+
+
+def skill_name_pattern(skill_name: str) -> re.Pattern[str] | None:
+    """Matches the skill's name as a word, however it is cased or separated ("frontend-design", "Frontend Design",
+    "frontend_design")."""
+    parts = [re.escape(p) for p in re.split(r"[-_\s]+", skill_name.strip()) if p]
+    if not parts:
+        return None
+    return re.compile(r"(?<![A-Za-z0-9])" + r"[-_\s]?".join(parts) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def mask_skill(value: Any, pattern: re.Pattern[str] | None) -> Any:
+    """`value` (a string, or a payload of them) with the skill's name replaced, for showing before the vote."""
+    if pattern is None:
+        return value
+    if isinstance(value, str):
+        return pattern.sub(SKILL_MASK, value)
+    if isinstance(value, dict):
+        return {k: mask_skill(v, pattern) for k, v in value.items()}
+    if isinstance(value, list):
+        return [mask_skill(v, pattern) for v in value]
+    return value
+
+
 def visible_events(rows: Sequence[BattleEvent], *, revealed: bool) -> list[BattleEvent]:
     return [r for r in rows if r.kind != "init" and (revealed or not r.hidden_before_vote)]
 
@@ -60,21 +86,33 @@ def visible_events(rows: Sequence[BattleEvent], *, revealed: bool) -> list[Battl
 def name_leaked(rows: Sequence[BattleEvent], skill_name: str, files: Mapping[str, bytes] | None = None) -> bool:
     """Whether the skill's name appears in anything the visitor sees before voting.
 
-    That is: visible text and tool-call summaries, plus the paths and UTF-8 text of the files the agents made.
+    That is: visible text (whole and streamed), tool-call summaries, inputs and outputs, plus the paths and UTF-8
+    text of the files the agents made.
     Files that aren't valid UTF-8 are skipped.
     """
     needle = skill_name.casefold()
     if not needle:
         return False
+    streamed: dict[tuple[str, int], str] = {}
     for row in visible_events(rows, revealed=False):
+        if row.kind == "text_delta":
+            # Chunks can split the name, so check each side's streamed text joined up.
+            key = (row.side, row.turn)
+            streamed[key] = streamed.get(key, "") + str(row.payload.get("text", ""))
+            continue
         if row.kind == "text":
-            shown = row.payload.get("text")
+            shown = [row.payload.get("text")]
         elif row.kind == "tool_call":
-            shown = row.payload.get("summary")
+            raw = row.payload.get("input")
+            shown = [row.payload.get("summary"), *(raw.values() if isinstance(raw, dict) else [])]
+        elif row.kind == "tool_result":
+            shown = [row.payload.get("output")]
         else:
             continue
-        if isinstance(shown, str) and needle in shown.casefold():
+        if any(isinstance(s, str) and needle in s.casefold() for s in shown):
             return True
+    if any(needle in text.casefold() for text in streamed.values()):
+        return True
     for path, data in (files or {}).items():
         if needle in path.casefold():
             return True

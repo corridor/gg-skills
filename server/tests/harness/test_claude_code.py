@@ -1,4 +1,7 @@
+import json
+
 from ggskills.harness.claude_code import ClaudeCode
+from ggskills.harness.events import QUIET_SKILL, Event
 
 PERMS = ["--permission-mode", "bypassPermissions"]
 
@@ -11,11 +14,12 @@ def test_argv_with_skill_prefixes_mention():
         "--output-format",
         "stream-json",
         "--verbose",
+        "--include-partial-messages",
         "--model",
         "claude-haiku-5-5",
         *PERMS,
         "--",
-        "/frontend-design Build X",
+        "/frontend-design Build X" + QUIET_SKILL,
     ]
 
 
@@ -27,6 +31,7 @@ def test_argv_without_skill_is_plain_task():
         "--output-format",
         "stream-json",
         "--verbose",
+        "--include-partial-messages",
         "--model",
         "claude-haiku-5-5",
         *PERMS,
@@ -52,6 +57,7 @@ def test_resume_argv():
         "--output-format",
         "stream-json",
         "--verbose",
+        "--include-partial-messages",
         "--model",
         "claude-haiku-5-5",
         *PERMS,
@@ -103,3 +109,37 @@ def test_claude_parser_tolerates_non_events_and_reports_failure():
         harness.parse_line('{"type":"result","subtype":"error_during_execution","is_error":true}', None)[0].kind
         == "error"
     )
+
+
+def test_streams_text_deltas_and_shows_tool_input_and_output():
+    harness = ClaudeCode()
+    line = json.dumps(
+        {
+            "type": "stream_event",
+            "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi"}},
+        }
+    )
+    assert harness.parse_line(line, None) == [Event("text_delta", {"text": "Hi"})]
+    other = {"type": "stream_event", "event": {"type": "message_start"}}
+    assert harness.parse_line(json.dumps(other), None) == []
+    use = {
+        "type": "assistant",
+        "message": {
+            "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls", "timeout": 5}}]
+        },
+    }
+    assert harness.parse_line(json.dumps(use), None) == [
+        Event(
+            "tool_call",
+            {"tool": "Bash", "summary": "ls", "call_id": "t1", "input": {"command": "ls"}},
+        )
+    ]
+    result = {
+        "type": "user",
+        "message": {
+            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "text", "text": "a.txt"}]}]
+        },
+    }
+    assert harness.parse_line(json.dumps(result), None) == [
+        Event("tool_result", {"is_error": False, "call_id": "t1", "output": "a.txt"})
+    ]

@@ -1,7 +1,7 @@
 import json
 import re
 
-from ggskills.harness.events import Event, decode_line, mentions_skill_dir
+from ggskills.harness.events import OUTPUT_CHARS, QUIET_SKILL, Event, clip, decode_line, mentions_skill_dir, tool_input
 
 WORKSPACE = "/workspace"
 SKILLS_DIR = "/home/agent/.agents/skills"
@@ -30,7 +30,7 @@ class Codex:
         return f"{SKILLS_DIR}/{skill_name}"
 
     def first_turn_argv(self, task: str, skill_name: str | None, model_id: str) -> list[str]:
-        prompt = f"${skill_name} {task}" if skill_name else task
+        prompt = f"${skill_name} {task}{QUIET_SKILL}" if skill_name else task
         return ["codex", "exec", *COMMON_FLAGS, "-C", WORKSPACE, *self.provider_flags, "-m", model_id, "--", prompt]
 
     def resume_argv(self, session_id: str, message: str, model_id: str) -> list[str]:
@@ -76,12 +76,28 @@ class Codex:
         if item_type not in ("command_execution", "file_change", "mcp_tool_call", "web_search"):
             return []
         summary = item.get("command") or item.get("tool") or item.get("query") or item_type
+        call_id = str(item.get("id") or "")
         if kind == "item.started":
-            return [Event("tool_call", {"tool": item_type, "summary": summary}, hidden)]
+            args = {
+                key: item[key]
+                for key in ("command", "server", "tool", "arguments", "query", "changes")
+                if item.get(key) not in (None, "", [])
+            }
+            payload = {"tool": item_type, "summary": summary, "call_id": call_id, "input": tool_input(args)}
+            return [Event("tool_call", payload, hidden)]
         if kind != "item.completed":
             return []
         failed = item.get("status") == "failed" or item.get("exit_code") not in (0, None)
-        events = [Event("tool_result", {"is_error": failed}, hidden)]
+        output = item.get("aggregated_output")
+        if not isinstance(output, str):
+            changes = item.get("changes")
+            output = (
+                "\n".join(f"{c.get('kind', 'change')} {c.get('path', '')}" for c in changes if isinstance(c, dict))
+                if isinstance(changes, list)
+                else ""
+            )
+        payload = {"is_error": failed, "call_id": call_id, "output": clip(output, OUTPUT_CHARS)}
+        events = [Event("tool_result", payload, hidden)]
         if (
             skill_name
             and directory

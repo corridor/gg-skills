@@ -17,8 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ggskills.battles.files import FileStore, file_key
 from ggskills.battles.rules import Side, SideOutcome, classify_outcome, name_leaked
+from ggskills.battles.stream import SideStream
+from ggskills.catalog.store import load_files
 from ggskills.config import Settings
-from ggskills.db.models import Battle, BattleEvent, BattleFile, Skill, SkillFile, SkillVersion
+from ggskills.db.models import Battle, BattleEvent, BattleFile, Skill, SkillVersion
 from ggskills.gateway.tokens import Usage, issue_token, revoke_tokens, side_usage
 from ggskills.harness.base import Harness
 from ggskills.harness.events import Event
@@ -29,6 +31,10 @@ from ggskills.siwc.store import ChatGPTDisconnected, get_fresh_access_token
 log = logging.getLogger(__name__)
 
 WORKSPACE = "/workspace"
+# What an answer may leave behind for the file canvas: room for PDFs, decks, spreadsheets, audio and short video.
+MAX_FILES = 100
+MAX_FILE_BYTES = 25_000_000
+MAX_TOTAL_BYTES = 100_000_000
 SIDES: tuple[Side, Side] = ("a", "b")
 FIRST_TURN = 1
 STDERR_LOG_CHARS = 1000
@@ -337,7 +343,7 @@ async def _load(battle_id: uuid.UUID, deps: RunnerDeps) -> _Plan:
             )
         version = await session.get_one(SkillVersion, battle.skill_version_id)
         skill = await session.get_one(Skill, version.skill_id)
-        files = (await session.scalars(select(SkillFile).where(SkillFile.version_id == version.id))).all()
+        files = await load_files(session, version.id)
     if battle.skill_side not in SIDES:
         raise ValueError(f"battle {battle_id} has skill_side {battle.skill_side!r}")
     return _Plan(
@@ -346,7 +352,7 @@ async def _load(battle_id: uuid.UUID, deps: RunnerDeps) -> _Plan:
         task=battle.task,
         skill_side=battle.skill_side,
         skill_name=skill.name,
-        skill_files={f.path: f.content for f in files},
+        skill_files=files,
     )
 
 
@@ -364,33 +370,39 @@ async def _run_side(
     env = plan.harness.env(deps.settings.gateway_internal_url, token)
     run = _SideRun()
     # one session per side: the two sides run concurrently and must not share one
+    stream = SideStream(plan.harness.skill_dir(skill_name) if skill_name else None)
     async with deps.sessionmaker() as session:
+
+        async def store(events: list[Event]) -> None:
+            if not events:
+                return
+            for event in events:
+                run.note(event)
+            # Lock the battle row BEFORE inserting: the other side then can't draw event ids until this
+            # commits, so ids become visible in order and the API's stream cursor never skips one.
+            await session.execute(
+                update(Battle).where(Battle.id == battle_id).values(last_activity_at=datetime.now(UTC))
+            )
+            session.add_all(
+                BattleEvent(
+                    battle_id=battle_id,
+                    side=side,
+                    turn=turn,
+                    kind=event.kind,
+                    payload=event.payload,
+                    hidden_before_vote=event.hidden_before_vote,
+                )
+                for event in events
+            )
+            # commit as we go so the API can stream events live
+            await session.commit()
+
         try:
             lines = sandbox.exec_lines(argv, env=env, cwd=WORKSPACE, timeout_s=deps.settings.turn_timeout_s)
             async for line in lines:
-                events = plan.harness.parse_line(line, skill_name)
-                if not events:
-                    continue
-                for event in events:
-                    run.note(event)
-                # Lock the battle row BEFORE inserting: the other side then can't draw event ids until this
-                # commits, so ids become visible in order and the API's stream cursor never skips one.
-                await session.execute(
-                    update(Battle).where(Battle.id == battle_id).values(last_activity_at=datetime.now(UTC))
-                )
-                session.add_all(
-                    BattleEvent(
-                        battle_id=battle_id,
-                        side=side,
-                        turn=turn,
-                        kind=event.kind,
-                        payload=event.payload,
-                        hidden_before_vote=event.hidden_before_vote,
-                    )
-                    for event in events
-                )
-                # commit as we go so the API can stream events live
-                await session.commit()
+                await store(stream.feed(plan.harness.parse_line(line, skill_name)))
+            # A message the CLI streamed but never finished still belongs in the answer.
+            await store(stream.finish())
         except SandboxTimeout as e:
             log.info("battle %s side %s: %s", battle_id, side, e)
             run.error = "timeout"
@@ -463,7 +475,9 @@ async def _collect_side(
 ) -> dict[str, bytes] | None:
     """Copies the side's workspace files to the FileStore and returns the ones stored; None if the sandbox failed."""
     try:
-        found = await sandbox.collect_files(WORKSPACE)
+        found = await sandbox.collect_files(
+            WORKSPACE, max_files=MAX_FILES, max_file_bytes=MAX_FILE_BYTES, max_total_bytes=MAX_TOTAL_BYTES
+        )
     except SandboxError as e:
         log.warning("battle %s side %s: collecting files failed: %s", battle_id, side, e)
         return None

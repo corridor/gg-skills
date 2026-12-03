@@ -1,5 +1,8 @@
+import json
+
 from ggskills.config import Settings
 from ggskills.harness.codex import Codex
+from ggskills.harness.events import QUIET_SKILL
 from ggskills.harness.registry import harnesses
 
 FLAGS = [
@@ -12,7 +15,7 @@ FLAGS = [
 def test_argv_with_skill_prefixes_mention():
     argv = Codex({"gpt-test": "gpt-test"}).first_turn_argv("Build X", "frontend-design", "gpt-test")
     assert argv[:7] == ["codex", "exec", *FLAGS, "-C", "/workspace"]
-    assert argv[-4:] == ["-m", "gpt-test", "--", "$frontend-design Build X"]
+    assert argv[-4:] == ["-m", "gpt-test", "--", "$frontend-design Build X" + QUIET_SKILL]
 
 
 def test_argv_without_skill_is_plain_task():
@@ -96,3 +99,26 @@ def test_codex_registry_pins_http_provider_on_first_and_followup():
         assert 'base_url="http://gw:8081/openai/v1"' in provider
         assert "supports_websockets=false" in provider
     assert "-C" in first and "-C" not in resume
+
+
+def test_tool_calls_carry_ids_inputs_and_output():
+    harness = Codex({"m": "m"})
+    item = {"id": "item_3", "type": "command_execution", "command": "ls", "aggregated_output": "", "exit_code": None}
+    (call,) = harness.parse_line(json.dumps({"type": "item.started", "item": item}), None)
+    assert call.payload == {
+        "tool": "command_execution",
+        "summary": "ls",
+        "call_id": "item_3",
+        "input": {"command": "ls"},
+    }
+    done = {**item, "aggregated_output": "a.txt\n", "exit_code": 0, "status": "completed"}
+    (result,) = harness.parse_line(json.dumps({"type": "item.completed", "item": done}), None)
+    assert result.payload == {"is_error": False, "call_id": "item_3", "output": "a.txt\n"}
+    change = {
+        "id": "item_4",
+        "type": "file_change",
+        "changes": [{"path": "index.html", "kind": "add"}],
+        "status": "completed",
+    }
+    (made,) = harness.parse_line(json.dumps({"type": "item.completed", "item": change}), None)
+    assert made.payload["output"] == "add index.html"

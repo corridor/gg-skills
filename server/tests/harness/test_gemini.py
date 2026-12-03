@@ -1,6 +1,7 @@
 import json
 
 from ggskills.config import Settings
+from ggskills.harness.events import QUIET_SKILL
 from ggskills.harness.gemini import Gemini
 from ggskills.harness.registry import harnesses
 
@@ -25,7 +26,8 @@ def test_headless_commands_and_gateway_env():
     argv = harness.first_turn_argv("--not-a-flag", "tdd", MODEL)
     assert argv[0] == "ggskills-gemini"
     assert argv[-1].startswith("--prompt=Activate the tdd skill")
-    assert argv[-1].endswith("--not-a-flag")
+    assert argv[-1].endswith("--not-a-flag" + QUIET_SKILL)
+    assert harness.first_turn_argv("Build X", None, MODEL)[-1] == "--prompt=Build X"
     resume = harness.resume_argv("test-session", "--not-a-flag", MODEL)
     assert "--resume=test-session" in resume
     assert resume[-1] == "--prompt=--not-a-flag"
@@ -51,3 +53,38 @@ def test_streams_answer_and_hides_skill_activation_until_vote():
     assert parsed[1].payload == {"text": "Made a file."}
     assert all(event.hidden_before_vote for event in parsed[2:5])
     assert parsed[-1].payload == {"duration_ms": 42}
+
+
+def test_streamed_chunks_are_text_deltas_and_tools_carry_ids():
+    harness = Gemini({})
+    chunk = {"type": "message", "role": "assistant", "content": "Hel", "delta": True}
+    assert [(e.kind, e.payload) for e in harness.parse_line(json.dumps(chunk), None)] == [
+        ("text_delta", {"text": "Hel"})
+    ]
+    use = {"type": "tool_use", "tool_name": "run_shell_command", "tool_id": "g1", "parameters": {"command": "ls"}}
+    (call,) = harness.parse_line(json.dumps(use), None)
+    assert call.payload == {"tool": "run_shell_command", "summary": "ls", "call_id": "g1", "input": {"command": "ls"}}
+    res = {"type": "tool_result", "tool_id": "g1", "status": "success", "output": "a.txt"}
+    (out,) = harness.parse_line(json.dumps(res), None)
+    assert out.payload == {"is_error": False, "call_id": "g1", "output": "a.txt"}
+
+
+def test_narration_is_shown_with_tool_arguments():
+    harness = Gemini({})
+    topic = {
+        "type": "tool_use",
+        "tool_name": "update_topic",
+        "tool_id": "u1",
+        "parameters": {"title": "Exploring", "summary": "Looking around", "strategic_intent": "x"},
+    }
+    (call,) = harness.parse_line(json.dumps(topic), None)
+    assert call.hidden_before_vote is False
+    assert call.payload["input"] == {"title": "Exploring", "summary": "Looking around"}
+    shell = {
+        "type": "tool_use",
+        "tool_name": "run_shell_command",
+        "tool_id": "s1",
+        "parameters": {"command": "node --test", "description": "Run the tests", "is_background": False},
+    }
+    (run,) = harness.parse_line(json.dumps(shell), None)
+    assert run.payload["input"] == {"command": "node --test", "description": "Run the tests"}

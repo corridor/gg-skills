@@ -1,10 +1,13 @@
 """Battles: start one, read it, stream it, vote on it, preview its files, and list the visitor's own."""
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import mimetypes
 import posixpath
+import re
 import secrets
 import uuid
 from collections.abc import AsyncIterator, Mapping, Sequence
@@ -21,7 +24,8 @@ from sse_starlette import EventSourceResponse, ServerSentEvent
 
 from ggskills.api.auth import Sessionmaker, current_user, error_response
 from ggskills.battles.files import FileStore
-from ggskills.battles.rules import Side, is_counted, result_from_vote, visible_events
+from ggskills.battles.rules import Side, is_counted, mask_skill, result_from_vote, skill_name_pattern, visible_events
+from ggskills.catalog.github import source_url
 from ggskills.config import Settings
 from ggskills.db.models import (
     Battle,
@@ -54,6 +58,11 @@ FILE_CSP = "sandbox allow-scripts"
 TEXT_MEDIA_TYPES = {"application/json", "application/javascript", "application/xml"}
 # Owner-only data until the vote: never kept by shared caches or the browser's disk cache.
 NO_STORE = {"Cache-Control": "private, no-store"}
+# A preview link lets a sandboxed frame load an answer's files without the visitor's cookie, which a frame with
+# no origin of its own never sends. The link is the only key, so it expires.
+PREVIEW_TTL_S = 12 * 3600
+# Module scripts are fetched in CORS mode; .mjs is missing from some mimetypes tables.
+mimetypes.add_type("text/javascript", ".mjs")
 # Far more events than any battle has; a larger Last-Event-ID is treated as no Last-Event-ID.
 MAX_LAST_EVENT_ID = 1_000_000
 
@@ -87,20 +96,39 @@ def outcome_sentence(result: str | None, skill_name: str) -> str | None:
     return None
 
 
+def _preview_sig(secret: str, battle_id: uuid.UUID, side: str, expires: int) -> str:
+    message = f"preview|{battle_id}|{side}|{expires}".encode()
+    return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()[:32]
+
+
+def preview_key(secret: str, battle_id: uuid.UUID, side: str, now: datetime) -> str:
+    expires = int(now.timestamp()) + PREVIEW_TTL_S
+    return f"{expires}-{_preview_sig(secret, battle_id, side, expires)}"
+
+
+def preview_key_valid(secret: str, battle_id: uuid.UUID, side: str, key: str, now: datetime) -> bool:
+    expires_raw, _, sig = key.partition("-")
+    if not expires_raw.isdigit() or int(expires_raw) < now.timestamp():
+        return False
+    return hmac.compare_digest(sig, _preview_sig(secret, battle_id, side, int(expires_raw)))
+
+
 def readable(battle: Battle, user_id: uuid.UUID | None) -> bool:
     """The owner can always read a battle; anyone can once it is revealed, unless an admin hid it."""
     return battle.user_id == user_id or (battle.status in REVEALED and not battle.hidden)
 
 
-def event_json(row: BattleEvent, position: int) -> dict[str, Any]:
+def event_json(row: BattleEvent, position: int, mask: re.Pattern[str] | None = None) -> dict[str, Any]:
     """An event as the API shows it. Its id is its 1-based position among the battle's visible events, never
     BattleEvent.id: those ids are global and contiguous per write, so the gaps hidden events leave in them would
-    show which side has the skill."""
-    return {"id": position, "side": row.side, "turn": row.turn, "kind": row.kind, "payload": row.payload}
+    show which side has the skill. Before the vote, `mask` replaces the skill's name in what the agents wrote."""
+    payload = mask_skill(row.payload, mask)
+    return {"id": position, "side": row.side, "turn": row.turn, "kind": row.kind, "payload": payload}
 
 
-def numbered(rows: Sequence[BattleEvent], *, revealed: bool) -> list[dict[str, Any]]:
-    return [event_json(row, n) for n, row in enumerate(visible_events(rows, revealed=revealed), start=1)]
+def numbered(rows: Sequence[BattleEvent], *, revealed: bool, skill_name: str) -> list[dict[str, Any]]:
+    mask = None if revealed else skill_name_pattern(skill_name)
+    return [event_json(row, n, mask) for n, row in enumerate(visible_events(rows, revealed=revealed), start=1)]
 
 
 def _parse_id(raw: str) -> uuid.UUID | None:
@@ -147,6 +175,7 @@ def router(
         version = await session.get_one(SkillVersion, battle.skill_version_id)
         skill = await session.get_one(Skill, version.skill_id)
         revealed = battle.status in REVEALED
+        now = datetime.now(UTC)
         rows = (
             await session.scalars(
                 select(BattleEvent).where(BattleEvent.battle_id == battle.id).order_by(BattleEvent.id)
@@ -163,7 +192,12 @@ def router(
             "id": str(battle.id),
             "status": battle.status,
             "queue_position": await queue_position(session, battle.id) if battle.status == "queued" else 0,
-            "skill": {"id": str(skill.id), "name": skill.name, "repo": skill.repo},
+            "skill": {
+                "id": str(skill.id),
+                "name": skill.name,
+                "repo": skill.repo,
+                "source_url": source_url(skill.repo, skill.path, version.commit_sha),
+            },
             "harness": battle.harness,
             "harness_label": harness.label if harness is not None else battle.harness,
             "model": battle.model,
@@ -174,8 +208,12 @@ def router(
             "is_owner": is_owner,
             "can_vote": is_owner and battle.status == "ready" and battle.vote is None,
             "can_follow_up": is_owner and _open_for_follow_up(battle, settings) is None,
-            "events": numbered(rows, revealed=revealed),
+            "events": numbered(rows, revealed=revealed, skill_name=skill.name),
             "files": {side: [f.path for f in made if f.side == side] for side in SIDES},
+            "preview": {
+                side: f"/api/preview/{battle.id}/{side}/{preview_key(settings.secret_key, battle.id, side, now)}"
+                for side in SIDES
+            },
             "failure_side": failure_side if failure_side in SIDES else None,
             "failure_reason": failure.get("reason"),
             "vote": battle.vote,
@@ -388,6 +426,7 @@ def router(
         """
         last_status: dict[str, Any] | None = None
         revealed: bool | None = None
+        mask: re.Pattern[str] | None = None
         seen_row = 0  # internal cursor over BattleEvent.id; never sent
         position = 0
         while True:
@@ -398,6 +437,10 @@ def router(
                     return
                 if revealed is None:
                     revealed = battle.status in REVEALED
+                    if not revealed:
+                        version = await session.get_one(SkillVersion, battle.skill_version_id)
+                        skill = await session.get_one(Skill, version.skill_id)
+                        mask = skill_name_pattern(skill.name)
                 status = {
                     "status": battle.status,
                     "queue_position": await queue_position(session, battle_id) if battle.status == "queued" else 0,
@@ -412,7 +455,7 @@ def router(
             for row in visible_events(rows, revealed=revealed):
                 position += 1
                 if position > resume_after:
-                    data = json.dumps(event_json(row, position))
+                    data = json.dumps(event_json(row, position, mask))
                     yield ServerSentEvent(event="battle", id=str(position), data=data)
             if rows:
                 seen_row = rows[-1].id
@@ -464,6 +507,36 @@ def router(
             media_type += "; charset=utf-8"
         else:
             headers["Content-Disposition"] = f"attachment; filename*=utf-8''{quote(posixpath.basename(path))}"
+        return Response(data, media_type=media_type, headers=headers)
+
+    @r.get("/api/preview/{battle_id}/{side}/{key}/{path:path}")
+    async def preview_file(battle_id: str, side: str, key: str, path: str) -> Response:
+        """An answer's file for the sandboxed preview frame, authorized by the signed link instead of a cookie."""
+        parsed = _parse_id(battle_id)
+        if parsed is None or side not in SIDES:
+            return _not_found()
+        if not preview_key_valid(settings.secret_key, parsed, side, key, datetime.now(UTC)):
+            return _not_found()
+        async with sessionmaker() as session:
+            row = await session.get(BattleFile, (parsed, side, path))
+            if row is None:
+                return _not_found()
+            storage_key = row.storage_key
+        try:
+            data = await files.get(storage_key)
+        except (OSError, ValueError) as exc:
+            log.warning("battle %s: preview file %s/%s unreadable: %s", parsed, side, path, type(exc).__name__)
+            return _not_found()
+        media_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        if media_type.startswith("text/") or media_type in TEXT_MEDIA_TYPES:
+            media_type += "; charset=utf-8"
+        headers = {
+            "Content-Security-Policy": FILE_CSP,
+            "X-Content-Type-Options": "nosniff",
+            # The frame has no origin, so its module scripts and fonts are cross-origin requests.
+            "Access-Control-Allow-Origin": "*",
+            **NO_STORE,
+        }
         return Response(data, media_type=media_type, headers=headers)
 
     @r.get("/api/my/battles")

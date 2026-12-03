@@ -11,7 +11,7 @@ from ggskills.api import battles as battles_api
 from ggskills.api.battles import outcome_sentence
 from ggskills.battles.files import file_key
 from ggskills.cli import app as cli_app
-from ggskills.db.models import Battle, BattleClosure, BattleFile, BattleFollowup, ModerationAttempt
+from ggskills.db.models import Battle, BattleClosure, BattleEvent, BattleFile, BattleFollowup, ModerationAttempt
 from ggskills.moderation import ModerationResult, ModerationUnavailable
 from tests.api.helpers import (
     SECRET,
@@ -89,7 +89,12 @@ async def test_create_battle_queued(make_api, db_session, monkeypatch):
     assert got["id"] == str(battle_id)
     assert got["status"] == "queued"
     assert got["queue_position"] >= 1
-    assert got["skill"] == {"id": str(skill.id), "name": skill.name, "repo": skill.repo}
+    assert got["skill"] == {
+        "id": str(skill.id),
+        "name": skill.name,
+        "repo": skill.repo,
+        "source_url": f"https://github.com/{skill.repo}/tree/{version.commit_sha}/{skill.path}",
+    }
     assert (got["harness"], got["harness_label"], got["model"]) == ("claude-code", "Claude Code", "Sonnet 5.5")
     assert (got["task"], got["turn"], got["max_turns"]) == ("Build a landing page for a bakery", 1, 5)
     assert (got["is_owner"], got["can_vote"]) == (True, False)
@@ -635,3 +640,64 @@ async def test_vote_asks_the_worker_to_close_the_sandboxes(make_api, db_session)
         battle = await make_battle(db_session, user=user, version=version)
         assert (await owner.post(f"/api/battles/{battle.id}/vote", json={"choice": "a"})).status_code == 200
     assert await db_session.get(BattleClosure, battle.id) is not None
+
+
+async def test_preview_link_serves_files_without_a_cookie(make_api, db_session):
+    api = make_api()
+    async with api.signed_in("pia") as c, api.client() as anon:
+        user = await user_by_login(db_session, "pia")
+        _, version = await make_skill(db_session)
+        battle = await make_battle(db_session, user=user, version=version, status="ready")
+        for path, data in (("index.html", b'<script type="module" src="src/app.js"></script>'), ("src/app.js", b"1")):
+            key = file_key(battle.id, "b", path)
+            await api.files.put(key, data)
+            db_session.add(BattleFile(battle_id=battle.id, side="b", path=path, size=len(data), storage_key=key))
+        await db_session.flush()
+
+        preview = (await c.get(f"/api/battles/{battle.id}")).json()["preview"]
+        js = await anon.get(f"{preview['b']}/src/app.js")
+        assert js.status_code == 200
+        assert js.headers["content-type"].startswith("text/javascript")
+        assert js.headers["access-control-allow-origin"] == "*"
+        page = await anon.get(f"{preview['b']}/index.html")
+        assert page.headers["content-security-policy"] == "sandbox allow-scripts"
+        assert "content-disposition" not in page.headers
+
+        # The link is for one side, and a forged or expired key gets nothing.
+        assert (await anon.get(preview["b"].replace("/b/", "/a/") + "/index.html")).status_code == 404
+        forged = preview["b"].rsplit("-", 1)[0] + "-" + "0" * 32
+        assert (await anon.get(f"{forged}/index.html")).status_code == 404
+        expired = f"/api/preview/{battle.id}/b/1-{'0' * 32}/index.html"
+        assert (await anon.get(expired)).status_code == 404
+
+
+async def test_skill_name_is_masked_until_the_vote(make_api, db_session):
+    api = make_api()
+    async with api.signed_in("quinn") as c:
+        user = await user_by_login(db_session, "quinn")
+        _, version = await make_skill(db_session, name="frontend-design")
+        battle = await make_battle(db_session, user=user, version=version, status="ready")
+        db_session.add_all(
+            [
+                BattleEvent(
+                    battle_id=battle.id, side="a", turn=1, kind="text", payload={"text": "Frontend Design done"}
+                ),
+                BattleEvent(
+                    battle_id=battle.id,
+                    side="b",
+                    turn=1,
+                    kind="tool_call",
+                    payload={"tool": "Bash", "summary": "ls", "input": {"description": "frontend-design check"}},
+                ),
+            ]
+        )
+        await db_session.flush()
+
+        before = (await c.get(f"/api/battles/{battle.id}")).json()["events"]
+        assert before[0]["payload"]["text"] == "[skill] done"
+        assert before[1]["payload"]["input"]["description"] == "[skill] check"
+
+        await db_session.execute(update(Battle).where(Battle.id == battle.id).values(status="voted", vote="a"))
+        await db_session.flush()
+        after = (await c.get(f"/api/battles/{battle.id}")).json()["events"]
+        assert after[0]["payload"]["text"] == "Frontend Design done"
