@@ -1,49 +1,16 @@
-# gg-skills
+# GG Playground
 
-gg-skills runs blind coding-agent battles. It sends the same task to two isolated sandboxes, one with a skill and one without. The visitor votes on the answers to reveal which side had the skill. Eligible votes feed the skill leaderboard.
+GG Playground finds out which agent skills actually help. A visitor picks a skill and types a task. The same task runs twice, side by side, in two isolated sandboxes: one agent has the skill and the other doesn't. The visitor sees both answers without knowing which is which, votes for the better one, and the vote reveals the skill side. Counted votes feed a public skill leaderboard.
 
-## Run locally
+## What's in it
 
-You’ll need Docker with Compose, Python with [uv](https://docs.astral.sh/uv/), and `curl` and `jq` for the smoke test.
-
-```sh
-cp .env.example .env
-openssl rand -hex 32
-```
-
-Set `GGSKILLS_SECRET_KEY` in `.env` to the generated value. Set `GGSKILLS_ANTHROPIC_API_KEY` for Claude Code and task screening. To offer Codex, also set `GGSKILLS_OPENAI_API_KEY` and give `GGSKILLS_CODEX_MODELS` a JSON array of models your API key can access.
-
-Set `GGSKILLS_GEMINI_API_KEY` to enable Gemini CLI with Gemini 4 Hydrogen, Neon, and Carbon. Hydrogen is the default and has a free API tier. Neon and Carbon require paid Gemini API access. You can change the model list with `GGSKILLS_GEMINI_MODELS`. An Anthropic key is optional when you run Gemini locally. Task screening uses Anthropic when configured. [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing/)
-
-```sh
-docker build -t ggskills-sandbox:dev sandbox
-(cd server && uv run --env-file ../.env ggskills sandbox setup)
-docker compose up --build -d
-```
-
-Open [the playground](http://localhost:5173). The web and database ports listen on loopback. Compose applies the database migrations before starting the API, worker, and gateway. The local stack has a development login enabled, so use `GGSKILLS_DEV_LOGIN=false` and configure the GitHub OAuth client for a shared deployment. The GitHub callback path is `/auth/github/callback`.
-
-To sign in for a browser test without GitHub OAuth, run this in the browser console at `http://localhost:5173`:
-
-```js
-await fetch("/auth/dev-login", {
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({ login: "local-tester" }),
-});
-location.reload();
-```
-
-Import skills from a corpus containing `INDEX.csv` and approve a candidate to make it playable. The import uses the current `gh` login or `GH_TOKEN`.
-
-```sh
-cd server
-uv run --env-file ../.env ggskills catalog import --corpus /path/to/corpus
-uv run --env-file ../.env ggskills catalog list
-uv run --env-file ../.env ggskills catalog approve owner/repository/skill-name
-```
-
-From the repo root, run `scripts/smoke.sh`. It signs in through the development endpoint, starts a Claude Code battle, checks that both answers and `haiku.txt` arrive, then votes and checks the reveal. It uses the configured Anthropic key and requires one listed skill.
+- **Blind battles.** Claude Code, Codex, and Gemini CLI run in sandboxes with no internet access. Their output streams live into two answer columns as text, tool calls, and file changes. The skill's name is masked until the vote so it can't give the answer away.
+- **Follow-ups.** After the first answers, the visitor can send more messages, and both sides get them, for up to `GGSKILLS_MAX_TURNS` turns.
+- **A file canvas for nearly any file the agents make.** It shows code with syntax highlighting, rendered HTML, Markdown, and SVG pages. It also shows PDF, Word, Excel, CSV, PowerPoint, Jupyter notebooks, images, audio, video, zip archives, and fonts. Other files show as text, or as a hex dump if they aren't text.
+- **A skill catalog from all of GitHub.** It holds thousands of openly licensed skills, imported once into Postgres. Each skill has a category, example tasks, and a **Source** link to its original folder on GitHub.
+- **A skill picker.** It has search, category filters, and a source link on every skill.
+- **A leaderboard.** It shows how often each skill's side wins, overall or per harness.
+- **Usage limits.** Visitors get a daily budget, priced per model, and see it only as a 0–100% meter on the Settings page. Admins have no limit and see their tokens and cost.
 
 ## How it works
 
@@ -62,9 +29,119 @@ flowchart LR
     API --> Files
 ```
 
-The worker starts both agent CLIs with short-lived gateway credentials. The gateway meters usage and supplies provider credentials for Anthropic, OpenAI, and Google Gemini. Sandbox containers use an internal Docker network. This local stack runs a single worker and mounts the Docker socket into it.
+| Part | What it does |
+|---|---|
+| `web/` | React app: start page, battle view, file canvas, leaderboard, settings. |
+| `server/` API | Sign-in, the catalog, battles, votes, the live event stream, and file previews. |
+| `server/` worker | Claims queued battles and runs both sides at once. It installs the skill on one side only and collects each side's files. |
+| `server/` gateway | The only way out of a sandbox. It swaps the short-lived battle token for the real provider key, meters every token, and enforces caps. |
+| `sandbox/` | The image both sides run in, with the agent CLIs pinned. See [sandbox/README.md](sandbox/README.md). |
+| Postgres | Users, skills, battles, events, votes, and token usage. Skill files are stored once per unique content (by SHA-256), so identical files across skills and versions cost nothing extra. |
 
-Sign in with ChatGPT is off by default. A hosted integration needs OpenAI approval and partner configuration before a visitor can use their ChatGPT plan for Codex battles. See [Sign in with ChatGPT notes](docs/siwc-notes.md).
+A battle's outcome is decided like this:
+
+- If both sides finish, the visitor votes.
+- If one side crashes or times out, the side that finished wins automatically.
+- If the cause isn't the agent's fault, the battle is void and doesn't count. That includes a provider outage, a lost sandbox, or the visitor running out of their ChatGPT plan or daily budget.
+
+## Run it locally
+
+You need Docker with Compose, and Python with [uv](https://docs.astral.sh/uv/). For web development outside Docker, you also need Node with pnpm.
+
+1. Create your `.env` and a secret key:
+
+   ```sh
+   cp .env.example .env
+   openssl rand -hex 32
+   ```
+
+   Put the generated value in `GGSKILLS_SECRET_KEY`.
+
+2. Add at least one model provider key:
+
+   - `GGSKILLS_ANTHROPIC_API_KEY` adds Claude Code, and also turns on task screening.
+   - `GGSKILLS_GEMINI_API_KEY` adds Gemini CLI. Gemini 4 Hydrogen has a free tier; Neon and Carbon need paid access. See [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing/).
+   - `GGSKILLS_OPENAI_API_KEY` adds Codex, together with `GGSKILLS_CODEX_MODELS`: a JSON array of models your key can use, priced in `GGSKILLS_CODEX_PRICES`.
+
+3. Build the sandbox image, create its network, and start the stack:
+
+   ```sh
+   docker build -t ggskills-sandbox:dev sandbox
+   (cd server && uv run --env-file ../.env ggskills sandbox setup)
+   docker compose up --build -d
+   ```
+
+   Compose runs the database migrations before it starts the API, worker, and gateway.
+
+4. Open [http://localhost:5173](http://localhost:5173). The local stack has a development login, so **Sign in** works without a GitHub app. To sign in as a specific user, run this in the browser console. Add an `email` on the admin domain to sign in as an admin.
+
+   ```js
+   await fetch("/auth/dev-login", {
+     method: "POST",
+     headers: { "Content-Type": "application/json" },
+     body: JSON.stringify({ login: "local-tester" }),
+   });
+   location.reload();
+   ```
+
+## Fill the skill catalog
+
+The catalog is filled once and then lives in Postgres. The app never searches GitHub on its own.
+
+```sh
+cd server
+uv run --env-file ../.env ggskills catalog import-all              # every skill on GitHub, one time
+uv run --env-file ../.env ggskills catalog import owner/repository  # add or refresh one repo
+uv run --env-file ../.env ggskills catalog categorize              # label categories and example tasks
+```
+
+- **What it imports:** `import-all` searches GitHub for `SKILL.md` files and for repos tagged as agent skills. It imports every skill whose license allows it.
+- **What it needs:** a GitHub token in `GH_TOKEN` or a `gh` login. Because of GitHub's rate limits it takes hours, and you can stop it whenever you have enough. Run it again later and it skips repos that haven't changed.
+- **When skills appear:** a skill goes live right away unless the runnable check flags it, for example because it needs an MCP server or an API key. Flagged skills wait for `ggskills catalog approve owner/repo/skill`.
+- **Removing a skill:** set its `status` to `rejected`. A later import won't list it again.
+
+## Limits and admins
+
+| Who | Limit | Settings page shows |
+|---|---|---|
+| Visitors | Battles may cost up to `GGSKILLS_USER_DAILY_BUDGET_USD` per UTC day ($2 by default), priced per model, and up to `GGSKILLS_BATTLES_PER_USER_PER_DAY` battles. | A daily-limit meter from 0 to 100% and when it resets. |
+| Admins | None. | Cost and tokens today and all-time, broken down by model. |
+
+- **Who's an admin:** anyone who signs in with GitHub and has a verified email on `GGSKILLS_ADMIN_EMAIL_DOMAIN` (`corridorplatforms.com`). This is checked on every sign-in.
+- **When the budget runs out:** new battles are refused. A battle already running stops at the gateway and is void, so neither side is blamed.
+- **Plan-billed battles:** battles billed to a visitor's own ChatGPT plan don't count against the budget.
+- **Site-wide ceiling:** `GGSKILLS_DAILY_SPEND_CEILING_USD` pauses all new battles once the whole site has spent that much in a day.
+- **Runaway guard:** `GGSKILLS_PER_SIDE_TOKEN_CAP` stops any single side that runs away with tokens.
+
+## Deploy
+
+For a shared deployment:
+
+- set `GGSKILLS_DEV_LOGIN=false`;
+- set `GGSKILLS_PUBLIC_URL`;
+- create a GitHub OAuth app with the callback `/auth/github/callback`, and set `GGSKILLS_GITHUB_CLIENT_ID` and `GGSKILLS_GITHUB_CLIENT_SECRET`. Sign-in asks GitHub only for the `user:email` permission, which it uses to recognize admins.
+
+The local stack runs a single worker that uses the host's Docker socket. Sandboxes share one internal network with no internet access.
+
+Sign in with ChatGPT, which lets visitors run Codex battles on their own ChatGPT plan, is off by default. It needs OpenAI's approval first. See [Sign in with ChatGPT notes](docs/siwc-notes.md).
+
+## Development
+
+```sh
+cd server
+uv run pytest                       # tests that need Docker are marked `docker`
+uv run ruff check . && uv run ruff format --check . && uv run ty check
+```
+
+```sh
+cd web
+pnpm install
+pnpm test
+pnpm lint
+pnpm build
+```
+
+The repository contains no helper scripts. Write any one-off script on the spot outside the repo, and delete it when you're done. See [AGENTS.md](AGENTS.md).
 
 ## License
 
