@@ -5,6 +5,9 @@ import tarfile
 import tempfile
 import time
 import zlib
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 import httpx
@@ -14,6 +17,19 @@ API = "https://api.github.com"
 MAX_TARBALL_BYTES = 200 * 1024 * 1024
 MAX_FOLDER_BYTES = 2 * 1024 * 1024
 MAX_WAIT_S = 120.0
+SEARCH_PAGE = 100
+SEARCH_CAP = 1000  # GitHub returns at most this many results per search
+MAX_CODE_SIZE = 400_000  # code search only indexes files under 384 KB
+CODE_SEARCH_GAP_S = 6.5  # 10 code searches a minute
+REPO_SEARCH_GAP_S = 2.1  # 30 searches a minute
+
+
+@dataclass(frozen=True)
+class RepoInfo:
+    repo: str
+    license: str | None
+    stars: int
+    pushed_at: datetime | None
 
 
 def get_token() -> str | None:
@@ -26,6 +42,12 @@ def get_token() -> str | None:
     except OSError, subprocess.SubprocessError:
         return None
     return out.stdout.strip() or None
+
+
+def source_url(repo: str, path: str, ref: str | None = None) -> str:
+    """The skill's folder on GitHub, at `ref` (a commit) or the default branch."""
+    url = f"https://github.com/{repo}/tree/{ref or 'HEAD'}"
+    return f"{url}/{path}" if path else url
 
 
 def front_matter(text: str) -> dict:
@@ -47,8 +69,9 @@ def _safe_rel(rel: str) -> bool:
 
 
 class _Tarball:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, repo: str = ""):
         self.path = path
+        self.repo_name = repo.rsplit("/", 1)[-1]
         self.names: dict[str, list[str]] = {}  # skill name -> folder paths, shallowest first
         self.prefix = ""
         self._index()
@@ -63,13 +86,16 @@ class _Tarball:
                 f = tar.extractfile(member)
                 if f is None or member.size > MAX_FOLDER_BYTES:
                     continue
+                rel = member.name[len(self.prefix) :]
+                if not _safe_rel(rel):
+                    continue
+                folder = str(PurePosixPath(rel).parent)
+                folder = "" if folder == "." else folder
                 name = front_matter(f.read().decode("utf-8", errors="replace")).get("name")
-                if isinstance(name, str):
-                    rel = member.name[len(self.prefix) :]
-                    if not _safe_rel(rel):
-                        continue
-                    folder = str(PurePosixPath(rel).parent)
-                    self.names.setdefault(name, []).append("" if folder == "." else folder)
+                if not isinstance(name, str) or not name.strip():
+                    name = PurePosixPath(folder).name or self.repo_name
+                if name:
+                    self.names.setdefault(name.strip(), []).append(folder)
         for folders in self.names.values():
             folders.sort(key=lambda p: (p.count("/"), p))
 
@@ -83,6 +109,7 @@ class GitHub:
         self._tmp = tempfile.TemporaryDirectory(prefix="ggskills-gh-")
         self._tarballs: dict[str, _Tarball | None] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._last_search: dict[str, float] = {}
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -97,13 +124,74 @@ class GitHub:
             return resp
         raise AssertionError("unreachable")
 
-    async def repo_license(self, repo: str) -> str | None:
+    async def repo_info(self, repo: str) -> RepoInfo | None:
         resp = await self._get(f"/repos/{repo}")
-        if resp.status_code == 404:
+        if resp.status_code in (404, 451):
             return None
         resp.raise_for_status()
-        spdx = (resp.json().get("license") or {}).get("spdx_id")
-        return None if not spdx or spdx == "NOASSERTION" else spdx
+        data = resp.json()
+        spdx = (data.get("license") or {}).get("spdx_id")
+        pushed = data.get("pushed_at")
+        return RepoInfo(
+            repo=data.get("full_name") or repo,
+            license=None if not spdx or spdx == "NOASSERTION" else spdx,
+            stars=int(data.get("stargazers_count") or 0),
+            pushed_at=datetime.fromisoformat(pushed.replace("Z", "+00:00")) if pushed else None,
+        )
+
+    async def repo_license(self, repo: str) -> str | None:
+        info = await self.repo_info(repo)
+        return info.license if info else None
+
+    async def _search(self, kind: str, q: str, page: int) -> dict:
+        """One page of GitHub search, paced under its per-minute limit; empty on a query GitHub rejects."""
+        gap = CODE_SEARCH_GAP_S if kind == "code" else REPO_SEARCH_GAP_S
+        wait = self._last_search.get(kind, 0.0) + gap - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        self._last_search[kind] = time.monotonic()
+        resp = await self._get(f"/search/{kind}", q=q, per_page=SEARCH_PAGE, page=page)
+        if resp.status_code == 422:
+            return {}
+        resp.raise_for_status()
+        return resp.json()
+
+    async def search_repos_with_code(self, q: str, lo: int = 0, hi: int = MAX_CODE_SIZE) -> AsyncIterator[str]:
+        """Repos with a file matching `q`, past the 1,000-results cap by splitting the search on file size."""
+        query = f"{q} size:{lo}..{hi}"
+        first = await self._search("code", query, 1)
+        total = int(first.get("total_count") or 0)
+        if total > SEARCH_CAP and hi > lo:
+            mid = (lo + hi) // 2
+            async for repo in self.search_repos_with_code(q, lo, mid):
+                yield repo
+            async for repo in self.search_repos_with_code(q, mid + 1, hi):
+                yield repo
+            return
+        page, data = 1, first
+        while True:
+            items = data.get("items") or []
+            for item in items:
+                name = (item.get("repository") or {}).get("full_name")
+                if name:
+                    yield name
+            if len(items) < SEARCH_PAGE or page * SEARCH_PAGE >= min(total, SEARCH_CAP):
+                return
+            page += 1
+            data = await self._search("code", query, page)
+
+    async def search_repos(self, q: str) -> AsyncIterator[str]:
+        page = 1
+        while True:
+            data = await self._search("repositories", q, page)
+            items = data.get("items") or []
+            for item in items:
+                if item.get("full_name"):
+                    yield item["full_name"]
+            total = int(data.get("total_count") or 0)
+            if len(items) < SEARCH_PAGE or page * SEARCH_PAGE >= min(total, SEARCH_CAP):
+                return
+            page += 1
 
     async def latest_commit_for_path(self, repo: str, path: str) -> str:
         resp = await self._get(f"/repos/{repo}/commits", path=path, per_page=1)
@@ -126,7 +214,7 @@ class GitHub:
         try:
             if not await self._stream_to(repo, dest):
                 return None
-            return await asyncio.to_thread(_Tarball, dest)
+            return await asyncio.to_thread(_Tarball, dest, repo)
         except httpx.HTTPError, tarfile.TarError, EOFError, zlib.error, OSError:
             dest.unlink(missing_ok=True)
             return None
@@ -161,7 +249,21 @@ class GitHub:
         folders = tb.names.get(skill_name)
         return folders[0] if folders else None
 
-    async def fetch_folder(self, repo: str, path: str, sha: str) -> dict[str, bytes]:
+    async def skill_folders(self, repo: str) -> dict[str, str] | None:
+        """Every skill in the repo's default branch, name -> shallowest folder; None if the repo can't be had."""
+        tb = await self._tarball(repo)
+        if tb is None:
+            return None
+        return {name: folders[0] for name, folders in tb.names.items()}
+
+    def forget(self, repo: str) -> None:
+        """Drop the repo's cached tarball from disk."""
+        tb = self._tarballs.pop(repo, None)
+        self._locks.pop(repo, None)
+        if tb is not None:
+            tb.path.unlink(missing_ok=True)
+
+    async def fetch_folder(self, repo: str, path: str, sha: str = "") -> dict[str, bytes]:
         """Files of `path` from the cached default-branch tarball (no later commit touched the folder since `sha`)."""
         tb = await self._tarball(repo)
         if tb is None:
@@ -199,4 +301,4 @@ def _retry_wait(resp: httpx.Response) -> float:
     return 5.0
 
 
-__all__ = ["GitHub", "front_matter", "get_token"]
+__all__ = ["GitHub", "RepoInfo", "front_matter", "get_token", "source_url"]

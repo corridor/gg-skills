@@ -10,6 +10,11 @@ from tests.api.helpers import api_settings, make_battle, make_skill, make_user
 pytestmark = pytest.mark.docker
 
 
+class AnyHttpsGitHub:
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, str) and other.startswith("https://github.com/")
+
+
 async def test_options_hide_codex_without_models(make_api):
     async with make_api(settings=api_settings(codex_models=[])).client() as c:
         body = (await c.get("/api/options")).json()
@@ -56,6 +61,7 @@ async def test_skills_search(make_api, db_session):
             "category": "Frontend",
             "description": "Does a thing",
             "example_tasks": ["Build a landing page for a coffee shop"],
+            "source_url": AnyHttpsGitHub(),
         }
     ]
 
@@ -98,6 +104,7 @@ async def test_leaderboard_ranks_and_provisional(make_api, db_session):
         {
             "name": x.name,
             "repo": x.repo,
+            "source_url": f"https://github.com/{x.repo}/tree/HEAD/{x.path}",
             "rate": 0.8,
             "low": pytest.approx(x_score.low),
             "high": pytest.approx(x_score.high),
@@ -107,6 +114,7 @@ async def test_leaderboard_ranks_and_provisional(make_api, db_session):
         {
             "name": z.name,
             "repo": z.repo,
+            "source_url": f"https://github.com/{z.repo}/tree/HEAD/{z.path}",
             "rate": 0.5,
             "low": pytest.approx(z_score.low),
             "high": pytest.approx(z_score.high),
@@ -115,7 +123,15 @@ async def test_leaderboard_ranks_and_provisional(make_api, db_session):
         },
     ]
     provisional = [e for e in body["provisional"] if e["repo"] in mine]
-    assert provisional == [{"name": y.name, "repo": y.repo, "results": 5, "needed": 15}]
+    assert provisional == [
+        {
+            "name": y.name,
+            "repo": y.repo,
+            "source_url": f"https://github.com/{y.repo}/tree/HEAD/{y.path}",
+            "results": 5,
+            "needed": 15,
+        }
+    ]
 
     assert [e["repo"] for e in claude_only["ranked"] if e["repo"] in mine] == [x.repo, z.repo]
     assert [e for e in claude_only["provisional"] if e["repo"] in mine] == []

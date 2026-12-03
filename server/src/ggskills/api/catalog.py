@@ -4,9 +4,11 @@ from collections.abc import Mapping
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Query
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import case, func, or_, select
 
 from ggskills.api.auth import Sessionmaker
+from ggskills.catalog.categorize import CATEGORIES
+from ggskills.catalog.github import source_url
 from ggskills.db.models import Battle, Skill, SkillVersion
 from ggskills.harness.base import Harness
 from ggskills.scoring import RANK_MIN_RESULTS, score, verdict
@@ -30,16 +32,35 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness], *, siwc
             "harnesses": [{"id": h.id, "label": h.label, "models": list(h.models)} for h in harnesses.values()],
         }
 
+    def playable():
+        return (
+            select(Skill, SkillVersion.commit_sha)
+            .join(SkillVersion, (SkillVersion.skill_id == Skill.id) & (SkillVersion.status == "live"))
+            .where(Skill.status == "listed")
+        )
+
     @r.get("/api/skills")
-    async def skills(q: str = "", limit: Annotated[int, Query(ge=1, le=100)] = 20) -> list[dict[str, Any]]:
-        live = exists().where(SkillVersion.skill_id == Skill.id, SkillVersion.status == "live")
-        query = select(Skill).where(Skill.status == "listed", live)
+    async def skills(
+        q: str = "",
+        category: str = "",
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> list[dict[str, Any]]:
+        """Playable skills: name, repo or description matches first, then by installs and stars."""
+        query = playable()
+        order: list[Any] = []
         if q.strip():
             pattern = _like_pattern(q.strip())
-            query = query.where(or_(Skill.name.ilike(pattern, escape="\\"), Skill.repo.ilike(pattern, escape="\\")))
-        query = query.order_by(Skill.installs.desc(), Skill.name, Skill.repo).limit(limit)
+            in_name = Skill.name.ilike(pattern, escape="\\")
+            in_repo = Skill.repo.ilike(pattern, escape="\\")
+            query = query.where(or_(in_name, in_repo, Skill.description.ilike(pattern, escape="\\")))
+            order.append(case((in_name, 0), (in_repo, 1), else_=2))
+        if category:
+            query = query.where(Skill.category == category)
+        order += [Skill.installs.desc(), Skill.stars.desc(), Skill.name, Skill.repo]
+        query = query.order_by(*order).limit(limit).offset(offset)
         async with sessionmaker() as session:
-            rows = (await session.scalars(query)).all()
+            rows = (await session.execute(query)).all()
         return [
             {
                 "id": str(s.id),
@@ -49,9 +70,22 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness], *, siwc
                 "category": s.category,
                 "description": s.description,
                 "example_tasks": s.example_tasks,
+                "source_url": source_url(s.repo, s.path, sha),
             }
-            for s in rows
+            for s, sha in rows
         ]
+
+    @r.get("/api/skill-categories")
+    async def skill_categories() -> dict[str, Any]:
+        """How many playable skills there are in all and in each category, in the catalog's category order."""
+        live = playable().subquery()
+        async with sessionmaker() as session:
+            rows = (await session.execute(select(live.c.category, func.count()).group_by(live.c.category))).all()
+        counts = {c: n for c, n in rows}
+        return {
+            "total": sum(counts.values()),
+            "categories": [{"name": c, "count": counts[c]} for c in CATEGORIES if counts.get(c)],
+        }
 
     @r.get("/api/leaderboard")
     async def leaderboard(harness: str = "", model: str = "") -> dict[str, list[dict[str, Any]]]:
@@ -60,6 +94,7 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness], *, siwc
             select(
                 Skill.name,
                 Skill.repo,
+                Skill.path,
                 func.count(),
                 func.count().filter(Battle.result == "skill"),
                 func.count().filter(Battle.result.in_(("tie", "bad"))),
@@ -68,7 +103,7 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness], *, siwc
             .join(SkillVersion, SkillVersion.id == Battle.skill_version_id)
             .join(Skill, Skill.id == SkillVersion.skill_id)
             .where(Battle.counted.is_(True), Battle.hidden.is_(False), Battle.status.in_(SCORED_STATUSES))
-            .group_by(Skill.id, Skill.name, Skill.repo)
+            .group_by(Skill.id, Skill.name, Skill.repo, Skill.path)
         )
         if harness:
             query = query.where(Battle.harness == harness)
@@ -79,13 +114,15 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness], *, siwc
 
         ranked: list[dict[str, Any]] = []
         provisional: list[dict[str, Any]] = []
-        for name, repo, n, wins, ties in rows:
+        for name, repo, path, n, wins, ties in rows:
+            url = source_url(repo, path)
             if n >= RANK_MIN_RESULTS:
                 s = score(wins, ties, n)
                 ranked.append(
                     {
                         "name": name,
                         "repo": repo,
+                        "source_url": url,
                         "rate": s.rate,
                         "low": s.low,
                         "high": s.high,
@@ -94,7 +131,9 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness], *, siwc
                     }
                 )
             else:
-                provisional.append({"name": name, "repo": repo, "results": n, "needed": RANK_MIN_RESULTS - n})
+                provisional.append(
+                    {"name": name, "repo": repo, "source_url": url, "results": n, "needed": RANK_MIN_RESULTS - n}
+                )
         ranked.sort(key=lambda e: (-e["low"], -e["rate"], e["repo"], e["name"]))
         provisional.sort(key=lambda e: (-e["results"], e["repo"], e["name"]))
         return {"ranked": ranked, "provisional": provisional}

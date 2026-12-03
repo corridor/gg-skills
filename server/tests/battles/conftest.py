@@ -8,7 +8,8 @@ import pytest_asyncio
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from ggskills.db.models import Battle, Skill, SkillFile, SkillVersion, User
+from ggskills.catalog.store import save_files
+from ggskills.db.models import Battle, Skill, SkillVersion, User
 
 SKILL = "frontend-design"
 TASK = "Build a landing page"
@@ -45,7 +46,7 @@ async def seed(maker: async_sessionmaker[AsyncSession]):
             version = SkillVersion(skill_id=skill.id, commit_sha="a" * 40, status="live")
             s.add(version)
             await s.flush()
-            s.add_all(SkillFile(version_id=version.id, path=p, content=c) for p, c in SKILL_FILES.items())
+            await save_files(s, version.id, SKILL_FILES)
             battle = Battle(
                 user_id=user.id,
                 skill_version_id=version.id,

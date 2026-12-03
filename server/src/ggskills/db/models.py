@@ -70,6 +70,7 @@ class Skill(Base):
     category: Mapped[str | None] = mapped_column(String)
     example_tasks: Mapped[list[str]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
     installs: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    stars: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
     status: Mapped[str] = mapped_column(String, default="candidate", server_default="candidate")
     flags: Mapped[list[str]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
     created_at: Mapped[datetime] = _created_at()
@@ -85,8 +86,31 @@ class SkillVersion(Base):
     id: Mapped[uuid.UUID] = _uuid_pk()
     skill_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("skills.id", ondelete="CASCADE"))
     commit_sha: Mapped[str] = mapped_column(String)
+    # sha256 over the folder's (path, content) pairs; an unchanged folder makes no new version
+    digest: Mapped[str | None] = mapped_column(String)
     status: Mapped[str] = mapped_column(String, default="pending", server_default="pending")
     created_at: Mapped[datetime] = _created_at()
+
+
+class SkillRepo(Base):
+    """A GitHub repo the catalog sync has scanned for skills; unchanged repos are not downloaded again."""
+
+    __tablename__ = "skill_repos"
+
+    repo: Mapped[str] = mapped_column(String, primary_key=True)
+    pushed_at: Mapped[datetime | None]
+    stars: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    skills: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    scanned_at: Mapped[datetime] = _created_at()
+
+
+class SkillBlob(Base):
+    """A skill file's bytes, stored once however many versions and skills share them."""
+
+    __tablename__ = "skill_blobs"
+
+    sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    content: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class SkillFile(Base):
@@ -94,7 +118,7 @@ class SkillFile(Base):
 
     version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("skill_versions.id", ondelete="CASCADE"), primary_key=True)
     path: Mapped[str] = mapped_column(String, primary_key=True)
-    content: Mapped[bytes] = mapped_column(LargeBinary)
+    blob_sha256: Mapped[str] = mapped_column(ForeignKey("skill_blobs.sha256"), index=True)
     created_at: Mapped[datetime] = _created_at()
 
 

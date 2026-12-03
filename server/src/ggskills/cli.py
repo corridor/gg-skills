@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import uuid
 from pathlib import Path
 from typing import Annotated
@@ -9,9 +10,9 @@ import typer
 from sqlalchemy import select
 
 from ggskills.catalog.categorize import categorize
-from ggskills.catalog.corpus import read_corpus
+from ggskills.catalog.discover import discover_repos
 from ggskills.catalog.github import GitHub, get_token
-from ggskills.catalog.importer import backfill_categories, import_skills
+from ggskills.catalog.importer import backfill_categories, go_live, import_repos
 from ggskills.config import Settings
 from ggskills.db.models import Battle, Skill, SkillVersion
 from ggskills.db.session import make_engine, make_sessionmaker
@@ -146,32 +147,63 @@ def sandbox_setup_cmd() -> None:
     typer.echo(f"{DEFAULT_NETWORK}: {'created' if created else 'already exists'}")
 
 
+def _categorizer():
+    api_key = Settings().anthropic_api_key
+    if not api_key:
+        return None
+    client = anthropic.AsyncAnthropic(api_key=api_key)
+
+    async def tag(name: str, description: str):
+        return await categorize(client, name, description)
+
+    return tag
+
+
+def _print_report(report) -> None:
+    for name, value in vars(report).items():
+        typer.echo(f"{name}={value}")
+
+
 @catalog.command("import")
 def import_cmd(
-    corpus: Annotated[Path, typer.Option("--corpus", help="Corpus folder containing INDEX.csv")],
-    limit: Annotated[int | None, typer.Option("--limit")] = None,
+    repos: Annotated[list[str], typer.Argument(help="GitHub repos, owner/name")],
+    force: Annotated[bool, typer.Option("--force", help="Rescan repos with no new pushes")] = False,
 ) -> None:
+    """Import every skill in the given repos."""
+
     async def run() -> None:
         gh = GitHub(get_token())
-        api_key = Settings().anthropic_api_key
-        client = anthropic.AsyncAnthropic(api_key=api_key) if api_key else None
-
-        async def tag(name: str, description: str):
-            assert client is not None
-            return await categorize(client, name, description)
-
         try:
-            async with _sessionmaker()() as session:
-                report = await import_skills(
-                    session, gh, read_corpus(corpus, limit), categorize=tag if client else None
-                )
-                await session.commit()
+            report = await import_repos(_sessionmaker(), gh, repos, categorize=_categorizer(), force=force)
         finally:
             await gh.aclose()
-        typer.echo(f"listed_candidates={report.listed_candidates}")
-        typer.echo(f"excluded_license={report.excluded_license}")
-        typer.echo(f"missing_repo={report.missing_repo}")
+        _print_report(report)
 
+    asyncio.run(run())
+
+
+@catalog.command("import-all")
+def import_all_cmd(
+    with_categories: Annotated[
+        bool, typer.Option("--categorize", help="Also ask Claude for a category and example tasks per new skill")
+    ] = False,
+) -> None:
+    """One-time bulk import: search all of GitHub for skills and import every one it finds."""
+    token = get_token()
+    if not token:
+        raise typer.BadParameter("GitHub search needs a token: set GH_TOKEN or sign in with `gh auth login`")
+
+    async def run() -> None:
+        gh = GitHub(token)
+        try:
+            categorizer = _categorizer() if with_categories else None
+            report = await import_repos(_sessionmaker(), gh, discover_repos(gh), categorize=categorizer)
+        finally:
+            await gh.aclose()
+        _print_report(report)
+
+    logging.basicConfig(level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     asyncio.run(run())
 
 
@@ -209,11 +241,7 @@ def approve_cmd(ref: str, force: Annotated[bool, typer.Option("--force")] = Fals
             )
             if version is None:
                 raise typer.BadParameter(f"{ref} has no version")
-            skill.status = "listed"
-            for v in (await session.scalars(select(SkillVersion).where(SkillVersion.skill_id == skill.id))).all():
-                if v.status == "live" and v.id != version.id:
-                    v.status = "retired"
-            version.status = "live"
+            await go_live(session, skill, version)
             await session.commit()
         typer.echo(f"approved {ref}")
 
