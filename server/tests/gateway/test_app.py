@@ -5,9 +5,9 @@ import httpx
 import pytest
 
 from ggskills.config import Settings
-from ggskills.db.models import Battle, Skill, SkillVersion
+from ggskills.db.models import Battle, Skill, SkillVersion, User
 from ggskills.gateway.app import create_gateway_app
-from ggskills.gateway.tokens import add_usage, battle_usage, check_token, issue_token, revoke_tokens
+from ggskills.gateway.tokens import add_usage, battle_usage, check_token, hash_token, issue_token, revoke_tokens
 from tests.gateway.helpers import make_battle, shared_sessionmaker
 
 pytestmark = pytest.mark.docker
@@ -299,3 +299,25 @@ async def test_gateway_marks_only_the_skill_side_when_cli_loads_skill(db_session
         assert (await c.post(path, headers=auth(a), json=body)).status_code == 200
     assert (await check_token(db_session, a)).skill_loaded is True
     assert (await check_token(db_session, b)).skill_loaded is False
+
+
+async def test_stops_a_visitor_over_their_daily_budget_but_not_an_admin(db_session):
+    battle_id = await make_battle(db_session)
+    spent = await issue_token(db_session, battle_id, "a", ttl_s=60, token_cap=10**9)
+    await add_usage(db_session, hash_token(spent), 1_000_000, 0)  # an unpriced model: $4 at the highest rate
+    token = await issue_token(db_session, battle_id, "b", ttl_s=60, token_cap=10**9)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, headers={"content-type": "application/json"}, stream=httpx.ByteStream(b"{}"))
+
+    async with client_for(db_session, handler) as c:
+        r = await c.post("/anthropic/v1/messages", headers={"x-api-key": token}, json={})
+        assert (r.status_code, calls) == (403, [])
+        assert (await battle_usage(db_session, battle_id)).budget_limited is True
+
+        battle = await db_session.get_one(Battle, battle_id)
+        (await db_session.get_one(User, battle.user_id)).is_admin = True
+        await db_session.flush()
+        assert (await c.post("/anthropic/v1/messages", headers={"x-api-key": token}, json={})).status_code == 200

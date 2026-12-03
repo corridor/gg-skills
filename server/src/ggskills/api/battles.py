@@ -25,6 +25,7 @@ from sse_starlette import EventSourceResponse, ServerSentEvent
 from ggskills.api.auth import Sessionmaker, current_user, error_response
 from ggskills.battles.files import FileStore
 from ggskills.battles.rules import Side, is_counted, mask_skill, result_from_vote, skill_name_pattern, visible_events
+from ggskills.billing import over_budget, unlimited
 from ggskills.catalog.github import source_url
 from ggskills.config import Settings
 from ggskills.db.models import (
@@ -244,6 +245,14 @@ def router(
         )
         return int(count or 0)
 
+    async def at_daily_limit(session: AsyncSession, user: User) -> bool:
+        """A visitor's battles per day and their daily budget; admins have neither."""
+        if unlimited(user):
+            return False
+        return await started_today(session, user.id) >= settings.battles_per_user_per_day or await over_budget(
+            session, settings, user
+        )
+
     async def screen(session: AsyncSession, user: User, text: str) -> Response | ModerationAttempt:
         """Runs `text` past moderation; returns the error response, or the (still not allowed) attempt to mark allowed.
 
@@ -252,7 +261,7 @@ def router(
         lock, so parallel requests can't both pass the count. The lock is released (committed) before the call.
         """
         await session.execute(select(User.id).where(User.id == user.id).with_for_update())
-        if await moderated_today(session, user.id) >= settings.moderation_attempts_per_day:
+        if not unlimited(user) and await moderated_today(session, user.id) >= settings.moderation_attempts_per_day:
             return error_response(429, "daily_limit")
         attempt = ModerationAttempt(user_id=user.id, allowed=False)
         session.add(attempt)
@@ -297,7 +306,7 @@ def router(
             )
             if version is None:
                 return error_response(400, "unknown_skill")
-            if await started_today(session, user.id) >= settings.battles_per_user_per_day:
+            if await at_daily_limit(session, user):
                 return error_response(429, "daily_limit")
             if await paused(session, settings):
                 return error_response(503, "paused")
@@ -309,7 +318,7 @@ def router(
 
             # Lock the user's row and count again, so two starts at once can't both slip under the cap.
             await session.execute(select(User.id).where(User.id == user.id).with_for_update())
-            if await started_today(session, user.id) >= settings.battles_per_user_per_day:
+            if await at_daily_limit(session, user):
                 await session.commit()  # keeps the attempt's verdict
                 return error_response(429, "daily_limit")
             battle = Battle(
@@ -394,6 +403,8 @@ def router(
             closed = _open_for_follow_up(battle, settings)
             if closed is not None:
                 return error_response(409, closed)
+            if await over_budget(session, settings, user):
+                return error_response(429, "daily_limit")
             if await paused(session, settings):
                 return error_response(503, "paused")
 

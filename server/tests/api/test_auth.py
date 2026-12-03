@@ -38,6 +38,7 @@ async def test_dev_login_then_me(make_api, db_session):
         assert "samesite=lax" in set_cookie and "httponly" in set_cookie
         assert (await c.get("/api/me")).json() == {
             "login": "alice",
+            "is_admin": False,
             "consented": False,
             "chatgpt_connected": False,
             "chatgpt_welcome_pending": False,
@@ -45,6 +46,7 @@ async def test_dev_login_then_me(make_api, db_session):
         assert (await c.post("/api/me/consent")).status_code == 204
         assert (await c.get("/api/me")).json() == {
             "login": "alice",
+            "is_admin": False,
             "consented": True,
             "chatgpt_connected": False,
             "chatgpt_welcome_pending": False,
@@ -54,6 +56,7 @@ async def test_dev_login_then_me(make_api, db_session):
         # signing in again finds the same user
         assert (await c.post("/auth/dev-login", json={"login": "alice"})).json() == {
             "login": "alice",
+            "is_admin": False,
             "consented": True,
             "chatgpt_connected": False,
             "chatgpt_welcome_pending": False,
@@ -110,6 +113,7 @@ async def test_github_login_and_callback(make_api, db_session):
         assert github.codes == ["c2"]
         assert (await c.get("/api/me")).json() == {
             "login": "octocat",
+            "is_admin": False,
             "consented": False,
             "chatgpt_connected": False,
             "chatgpt_welcome_pending": False,
@@ -175,3 +179,14 @@ async def test_github_client_rejects_missing_token():
     )
     with pytest.raises(ValueError, match="bad"):
         await client.exchange_code("c")
+
+
+async def test_github_login_signs_in_the_local_tester_without_a_github_app(make_api):
+    api = make_api(settings=api_settings(github_client_id=""))
+    async with api.client() as c:
+        r = await c.get("/auth/github/login", follow_redirects=False)
+        assert r.status_code == 302
+        assert "github.com" not in r.headers["location"]
+        me = await c.get("/api/me")
+        assert me.status_code == 200
+        assert me.json()["login"] == "local-tester"

@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     max_concurrent_battles: int = 4
     daily_spend_ceiling_usd: float = 50.0
     battles_per_user_per_day: int = 20
+    # what one visitor's battles may cost Corridor per UTC day, priced per model; visitors only see a 0-100% meter
+    user_daily_budget_usd: float = 2.0
+    # people who sign in with a verified email on this domain are admins: no per-visitor limits, and they see costs
+    admin_email_domain: str = "corridorplatforms.com"
     # each one is a model call, and a rejected task makes no battle, so it is capped on its own
     moderation_attempts_per_day: int = 40
     turn_timeout_s: int = 600

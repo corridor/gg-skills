@@ -59,7 +59,7 @@ export function Sidebar({ me, battles, onSignOut, onDisconnect }: Props) {
           <rect x="3" y="5" width="8" height="14" rx="2" />
           <rect x="13" y="5" width="8" height="14" rx="2" />
         </svg>
-        <span>gg-skills</span>
+        <span>GG Playground</span>
       </NavLink>
       <nav aria-label="Main" className="nav">
         <NavLink to="/" end className="nav-link">
@@ -82,6 +82,17 @@ export function Sidebar({ me, battles, onSignOut, onDisconnect }: Props) {
           )}
           Leaderboard
         </NavLink>
+        {me && (
+          <NavLink to="/settings" className="nav-link">
+            {icon(
+              <>
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </>,
+            )}
+            Settings
+          </NavLink>
+        )}
       </nav>
       {me && battles.length > 0 && (
         <nav aria-label="Your battles" className="nav history">

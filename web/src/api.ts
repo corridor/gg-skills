@@ -1,5 +1,6 @@
 export type Me = {
   login: string;
+  is_admin: boolean;
   consented: boolean;
   chatgpt_connected: boolean;
   chatgpt_welcome_pending: boolean;
@@ -128,7 +129,25 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const post = <T>(path: string, data?: unknown) =>
   request<T>(path, { method: "POST", body: data === undefined ? undefined : JSON.stringify(data) });
 
+export type Spend = {
+  input_tokens: number;
+  cache_read_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+};
+/** Visitors see only the share of today's limit they've used; admins have no limit and see tokens and cost. */
+export type Usage =
+  | { limited: true; used: number; resets_at: string }
+  | {
+      limited: false;
+      resets_at: string;
+      today: Spend;
+      all_time: Spend;
+      by_model: (Spend & { model: string })[];
+    };
+
 export const getMe = () => request<Me>("/api/me");
+export const getUsage = () => request<Usage>("/api/me/usage");
 export const disconnectChatGPT = () => request<void>("/api/me/chatgpt", { method: "DELETE" });
 export const acknowledgeChatGPTWelcome = () => post<void>("/api/me/chatgpt/welcome");
 export const giveConsent = () => post<void>("/api/me/consent");

@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ggskills import billing
 from ggskills.config import Settings
 from ggskills.db.models import User
 from ggskills.siwc.store import is_connected
@@ -30,6 +31,7 @@ Sessionmaker = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 SESSION_USER = "uid"
 SESSION_STATE = "oauth_state"
 DEV_ACCOUNT_AGE = timedelta(days=400)
+LOCAL_TESTER = "local-tester"
 
 
 def error_response(status: int, code: str, **extra: Any) -> JSONResponse:
@@ -41,6 +43,8 @@ class GitHubUser:
     id: int
     login: str
     created_at: datetime
+    # the account's verified email addresses
+    emails: tuple[str, ...] = ()
 
 
 class GitHubOAuth(Protocol):
@@ -56,11 +60,13 @@ class GitHubOAuthError(ValueError):
 
 
 class GitHubOAuthClient:
-    """GitHub's web OAuth flow. No scopes are asked for: GET /user returns the public profile without any."""
+    """GitHub's web OAuth flow. It asks only for `user:email`, to read the verified emails that pick admins."""
 
     AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
     TOKEN_URL = "https://github.com/login/oauth/access_token"
     USER_URL = "https://api.github.com/user"
+    EMAILS_URL = "https://api.github.com/user/emails"
+    SCOPE = "user:email"
 
     def __init__(
         self,
@@ -78,7 +84,7 @@ class GitHubOAuthClient:
         return httpx.AsyncClient(transport=self.transport, timeout=10.0)
 
     def authorize_url(self, state: str) -> str:
-        query = {"client_id": self.client_id, "redirect_uri": self.redirect_uri, "state": state}
+        query = {"client_id": self.client_id, "redirect_uri": self.redirect_uri, "state": state, "scope": self.SCOPE}
         return f"{self.AUTHORIZE_URL}?{urlencode(query)}"
 
     async def exchange_code(self, code: str) -> str:
@@ -102,18 +108,32 @@ class GitHubOAuthClient:
         return token
 
     async def get_user(self, token: str) -> GitHubUser:
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
         async with self._client() as client:
-            r = await client.get(
-                self.USER_URL,
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Accept": "application/vnd.github+json",
-                    "X-GitHub-Api-Version": "2022-11-28",
-                },
-            )
-        r.raise_for_status()
-        body = r.json()
-        return GitHubUser(id=int(body["id"]), login=str(body["login"]), created_at=_utc(body["created_at"]))
+            r = await client.get(self.USER_URL, headers=headers)
+            r.raise_for_status()
+            body = r.json()
+            # Without the scope (an older grant) this is a 404 or 403: no emails, so no admin.
+            er = await client.get(self.EMAILS_URL, headers=headers)
+        listed = er.json() if er.status_code == 200 else []
+        emails = tuple(
+            str(e["email"])
+            for e in (listed if isinstance(listed, list) else [])
+            if isinstance(e, dict) and e.get("verified") is True and isinstance(e.get("email"), str)
+        )
+        return GitHubUser(
+            id=int(body["id"]), login=str(body["login"]), created_at=_utc(body["created_at"]), emails=emails
+        )
+
+
+def admin_email(emails: tuple[str, ...], domain: str) -> str | None:
+    """The first of a person's verified emails on the admin domain, if any."""
+    suffix = "@" + domain.casefold()
+    return next((e for e in emails if domain and e.casefold().endswith(suffix)), None)
 
 
 def _utc(value: str) -> datetime:
@@ -136,24 +156,37 @@ async def me_json(settings: Settings, session: AsyncSession, user: User) -> dict
     connected = settings.siwc_enabled and await is_connected(session, user.id, client_id=settings.siwc_client_id)
     return {
         "login": user.login,
+        "is_admin": user.is_admin,
         "consented": user.consented_at is not None,
         "chatgpt_connected": connected,
         "chatgpt_welcome_pending": connected and not user.chatgpt_welcome_seen,
     }
 
 
-async def _upsert_user(session: AsyncSession, github_id: int, login: str, github_created_at: datetime) -> User:
-    """Inserts or updates by GitHub id in one statement, so two sign-ins at once can't collide."""
+async def _upsert_user(
+    session: AsyncSession, github_id: int, login: str, github_created_at: datetime, email: str | None = None
+) -> User:
+    """Inserts or updates by GitHub id in one statement, so two sign-ins at once can't collide.
+
+    Admin follows the email on every sign-in: someone who loses their Corridor address stops being an admin."""
+    fields = {"login": login, "github_created_at": github_created_at, "email": email, "is_admin": email is not None}
     stmt = (
         insert(User)
-        .values(github_id=github_id, login=login, github_created_at=github_created_at)
-        .on_conflict_do_update(
-            index_elements=[User.github_id], set_={"login": login, "github_created_at": github_created_at}
-        )
+        .values(github_id=github_id, **fields)
+        .on_conflict_do_update(index_elements=[User.github_id], set_=fields)
         .returning(User.id)
     )
     user_id = (await session.execute(stmt)).scalar_one()
     return await session.get_one(User, user_id, populate_existing=True)
+
+
+def _spend_json(spend: billing.Spend) -> dict[str, Any]:
+    return {
+        "input_tokens": spend.input_tokens,
+        "cache_read_tokens": spend.cache_read_tokens,
+        "output_tokens": spend.output_tokens,
+        "cost_usd": round(spend.cost_usd, 4),
+    }
 
 
 def _sign_in(request: Request, user: User) -> None:
@@ -168,6 +201,8 @@ def _dev_github_id(login: str) -> int:
 
 class DevLogin(BaseModel):
     login: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}$")
+    # treated as verified, since dev login only exists on a local stack
+    email: str | None = None
 
 
 def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) -> APIRouter:
@@ -175,6 +210,16 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
 
     @r.get("/auth/github/login")
     async def github_login(request: Request) -> Response:
+        if settings.dev_login and not settings.github_client_id:
+            # A local stack with no GitHub app: sign in as the local tester instead of sending the visitor to a
+            # GitHub page that can't exist.
+            async with sessionmaker() as session:
+                user = await _upsert_user(
+                    session, _dev_github_id(LOCAL_TESTER), LOCAL_TESTER, datetime.now(UTC) - DEV_ACCOUNT_AGE
+                )
+                await session.commit()
+            _sign_in(request, user)
+            return RedirectResponse(settings.public_url, status_code=302)
         state = secrets.token_urlsafe(32)
         request.session[SESSION_STATE] = state
         return RedirectResponse(github.authorize_url(state), status_code=302)
@@ -192,7 +237,8 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
             log.warning("GitHub sign-in failed: %s", type(exc).__name__)
             return error_response(502, "github_unavailable")
         async with sessionmaker() as session:
-            user = await _upsert_user(session, gh.id, gh.login, gh.created_at)
+            email = admin_email(gh.emails, settings.admin_email_domain)
+            user = await _upsert_user(session, gh.id, gh.login, gh.created_at, email)
             await session.commit()
         _sign_in(request, user)
         return RedirectResponse(settings.public_url, status_code=302)
@@ -207,8 +253,9 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
         @r.post("/auth/dev-login")
         async def dev_login(request: Request, body: DevLogin) -> Response:
             async with sessionmaker() as session:
+                email = admin_email((body.email,) if body.email else (), settings.admin_email_domain)
                 user = await _upsert_user(
-                    session, _dev_github_id(body.login), body.login, datetime.now(UTC) - DEV_ACCOUNT_AGE
+                    session, _dev_github_id(body.login), body.login, datetime.now(UTC) - DEV_ACCOUNT_AGE, email
                 )
                 await session.commit()
                 me = await me_json(settings, session, user)
@@ -222,6 +269,32 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
             if user is None:
                 return error_response(401, "login_required")
             return JSONResponse(await me_json(settings, session, user), headers={"Cache-Control": "private, no-store"})
+
+    @r.get("/api/me/usage")
+    async def usage(request: Request) -> Response:
+        """Visitors see only how much of today's limit they've used; admins have no limit and see tokens and cost."""
+        async with sessionmaker() as session:
+            user = await current_user(request, session)
+            if user is None:
+                return error_response(401, "login_required")
+            resets = billing.resets_at().isoformat()
+            if not billing.unlimited(user):
+                used = await billing.usage_fraction(session, settings, user)
+                body: dict[str, Any] = {"limited": True, "used": round(used, 4), "resets_at": resets}
+            else:
+                today = await billing.spend_by_model(session, settings, since=billing.midnight_utc(), user_id=user.id)
+                ever = await billing.spend_by_model(session, settings, user_id=user.id)
+                body = {
+                    "limited": False,
+                    "resets_at": resets,
+                    "today": _spend_json(billing.total(today)),
+                    "all_time": _spend_json(billing.total(ever)),
+                    "by_model": [
+                        {"model": model, **_spend_json(spend)}
+                        for model, spend in sorted(ever.items(), key=lambda kv: -kv[1].cost_usd)
+                    ],
+                }
+            return JSONResponse(body, headers={"Cache-Control": "private, no-store"})
 
     @r.post("/api/me/consent")
     async def consent(request: Request) -> Response:

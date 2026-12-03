@@ -26,6 +26,7 @@ def api_settings(**overrides: Any) -> Settings:
         "secret_key": SECRET,
         "public_url": PUBLIC_URL,
         "dev_login": True,
+        "github_client_id": "test-client",
         "anthropic_api_key": "",
         "openai_api_key": "",
         "codex_models": [],

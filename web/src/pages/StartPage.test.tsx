@@ -44,7 +44,13 @@ function mockApi(onBattle: Handler, extra: Record<string, Reply> = {}) {
 }
 
 function renderStart(
-  me: Me | null = { login: "ann", consented: true, chatgpt_connected: false, chatgpt_welcome_pending: false },
+  me: Me | null = {
+    login: "ann",
+    is_admin: false,
+    consented: true,
+    chatgpt_connected: false,
+    chatgpt_welcome_pending: false,
+  },
 ) {
   const ctx = { me, refreshMe: vi.fn(), refreshBattles: vi.fn() };
   render(

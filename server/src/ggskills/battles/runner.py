@@ -40,7 +40,7 @@ FIRST_TURN = 1
 STDERR_LOG_CHARS = 1000
 CLOSE_TIMEOUT_S = 30.0
 
-FailureReason = Literal["timeout", "token_cap", "crashed", "infra", "plan_limit", "chatgpt_disconnected"]
+FailureReason = Literal["timeout", "token_cap", "crashed", "infra", "plan_limit", "daily_limit", "chatgpt_disconnected"]
 
 
 class SandboxRegistry:
@@ -289,6 +289,7 @@ async def _play_turn(
             upstream_errors=after[side].upstream_errors - before[side].upstream_errors,
             cache_read_tokens=after[side].cache_read_tokens,
             plan_limited=after[side].plan_limited,
+            budget_limited=after[side].budget_limited,
         )
         for side in SIDES
     }
@@ -426,7 +427,8 @@ async def _run_side(
 
 def _side_outcome(run: _SideRun, usage: Usage) -> SideOutcome:
     """Classifies one side from its own run and its own token's usage."""
-    if usage.plan_limited or run.error == "sandbox":
+    # the visitor's plan or daily budget ran out: no fault of the agent, so the battle is void
+    if usage.plan_limited or usage.budget_limited or run.error == "sandbox":
         return "infra_failed"
     if run.error is None and run.exit_code == 0 and run.done:
         return "ok"
@@ -438,6 +440,8 @@ def _side_outcome(run: _SideRun, usage: Usage) -> SideOutcome:
 def _failure_reason(outcome: SideOutcome, run: _SideRun, usage: Usage, token_cap: int) -> FailureReason:
     if usage.plan_limited:
         return "plan_limit"
+    if usage.budget_limited:
+        return "daily_limit"
     if outcome == "infra_failed":
         return "infra"
     if run.error == "timeout":
@@ -462,9 +466,10 @@ def _failure(
     if not reasons:
         return None
     if len(reasons) == 2:
-        limited = [side for side, reason in reasons.items() if reason == "plan_limit"]
-        if limited:
-            return {"side": limited[0] if len(limited) == 1 else "both", "reason": "plan_limit"}
+        for limit in ("plan_limit", "daily_limit"):
+            limited = [side for side, reason in reasons.items() if reason == limit]
+            if limited:
+                return {"side": limited[0] if len(limited) == 1 else "both", "reason": limit}
         return {"side": "both", "reason": reasons[skill_side]}
     ((side, reason),) = reasons.items()
     return {"side": side, "reason": reason}

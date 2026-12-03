@@ -11,14 +11,16 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ggskills.billing import over_budget
 from ggskills.config import Settings
-from ggskills.db.models import Battle, Skill, SkillVersion
+from ggskills.db.models import Battle, Skill, SkillVersion, User
 from ggskills.gateway.skill_context import SKILL_MARKERS, has_skill_context
 from ggskills.gateway.tokens import (
     TokenRejected,
     add_upstream_error,
     add_usage,
     check_token,
+    mark_budget_limited,
     mark_plan_limited,
     mark_skill_loaded,
 )
@@ -129,6 +131,12 @@ def create_gateway_app(
                 chatgpt = battle.billing == "chatgpt"
                 user_id = battle.user_id
                 limited = row.plan_limited
+                # Corridor pays for this battle: stop once the visitor has used up today's budget. A 403, not a
+                # 429, so the CLI gives up instead of retrying until the turn times out.
+                if not chatgpt and await over_budget(session, settings, await session.get_one(User, user_id)):
+                    await mark_budget_limited(session, token_hash)
+                    await session.commit()
+                    return JSONResponse({"error": "daily usage limit reached"}, status_code=403)
                 marker = (
                     SKILL_MARKERS.get((battle.harness, provider, path))
                     if battle.turn == 1 and row.side == battle.skill_side and not row.skill_loaded

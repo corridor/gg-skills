@@ -5,10 +5,13 @@ import { ChatGPTWelcome } from "./components/ChatGPTConnect";
 import { Sidebar } from "./components/Sidebar";
 import { BattlePage } from "./pages/BattlePage";
 import { LeaderboardPage } from "./pages/LeaderboardPage";
+import { SettingsPage } from "./pages/SettingsPage";
 import { StartPage } from "./pages/StartPage";
 
 export type ShellContext = {
   me: Me | null;
+  signOut: () => void;
+  onDisconnect: () => void;
   refreshMe: () => void;
   refreshBattles: () => void;
 };
@@ -40,18 +43,14 @@ function Shell() {
     });
   };
 
+  const onDisconnect = () =>
+    setMe((user) => user && { ...user, chatgpt_connected: false, chatgpt_welcome_pending: false });
+
   return (
     <div className="shell">
-      <Sidebar
-        me={me}
-        battles={battles}
-        onSignOut={signOut}
-        onDisconnect={() =>
-          setMe((user) => user && { ...user, chatgpt_connected: false, chatgpt_welcome_pending: false })
-        }
-      />
+      <Sidebar me={me} battles={battles} onSignOut={signOut} onDisconnect={onDisconnect} />
       <main className="content">
-        <Outlet context={{ me, refreshMe, refreshBattles } satisfies ShellContext} />
+        <Outlet context={{ me, signOut, onDisconnect, refreshMe, refreshBattles } satisfies ShellContext} />
       </main>
       {me?.chatgpt_welcome_pending && (
         <ChatGPTWelcome
@@ -70,6 +69,7 @@ export default function App() {
           <Route index element={<StartPage />} />
           <Route path="b/:id" element={<BattlePage />} />
           <Route path="leaderboard" element={<LeaderboardPage />} />
+          <Route path="settings" element={<SettingsPage />} />
         </Route>
       </Routes>
     </BrowserRouter>

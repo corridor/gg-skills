@@ -209,6 +209,7 @@ export function BattlePage() {
 
   const { reveal } = battle;
   const planLimited = battle.failure_reason === "plan_limit";
+  const dailyLimited = battle.failure_reason === "daily_limit";
   const chatgptDisconnected = battle.failure_reason === "chatgpt_disconnected";
   const running = battle.status === "running";
   const tagFor = (side: Side) =>
@@ -270,6 +271,13 @@ export function BattlePage() {
                 <a className="btn-primary" href={CHATGPT_USAGE_URL}>
                   Manage usage
                 </a>
+              </>
+            ) : dailyLimited ? (
+              <>
+                <strong>Daily limit reached</strong>
+                <p className="verdict">
+                  You've used today's battles. This one doesn't count. Your limit resets at midnight UTC.
+                </p>
               </>
             ) : chatgptDisconnected ? (
               <>

@@ -10,7 +10,7 @@ import pytest_asyncio
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from ggskills import worker
+from ggskills import billing
 from ggskills.battles.runner import RunnerDeps, SandboxRegistry
 from ggskills.config import Settings
 from ggskills.db.models import Battle, BattleClosure, BattleFollowup, Skill, SkillVersion, User
@@ -149,11 +149,11 @@ async def test_spend_ignores_battles_before_today(db_session):
 
 
 async def test_unknown_model_priced_at_highest_rate_and_warned_once(db_session, caplog):
-    worker._WARNED.clear()
+    billing._WARNED.clear()
     before = await spend_today_usd(db_session)
     battle_id = await queued(db_session, model_id="mystery-1")
     await add_battle_usage(db_session, battle_id, M, M)
-    with caplog.at_level(logging.WARNING, logger="ggskills.worker"):
+    with caplog.at_level(logging.WARNING, logger="ggskills.billing"):
         assert await spend_today_usd(db_session) == pytest.approx(before + 24.0)
         await spend_today_usd(db_session)
     assert sum("mystery-1" in r.getMessage() for r in caplog.records) == 1

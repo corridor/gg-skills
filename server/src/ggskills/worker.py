@@ -15,43 +15,14 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ggskills.battles.runner import RunnerDeps, run_first_turn, run_followup
+from ggskills.billing import spend_today_usd
 from ggskills.config import Settings
-from ggskills.db.models import Battle, BattleClosure, BattleFollowup, GatewayToken
+from ggskills.db.models import Battle, BattleClosure, BattleFollowup
 
 log = logging.getLogger(__name__)
 
-# USD per million (input, output) tokens
-PRICES_USD_PER_MTOK: dict[str, tuple[float, float]] = {
-    "claude-sonnet-5-5": (2.0, 10.0),
-    "claude-opus-5-5": (4.0, 20.0),
-    "claude-haiku-5-5": (0.10, 0.50),
-    # Use the standard rate for the spend ceiling, including during introductory discounts.
-    "gemini-3.8-flash": (1.50, 7.50),
-    "gemini-3.5-flash-lite": (0.30, 2.50),
-    "gemini-4-hydrogen": (1.50, 7.50),
-    "gemini-4-neon": (3.00, 15.00),
-    "gemini-4-carbon": (4.00, 20.00),
-}
-CACHE_READ_FACTOR = 0.1
-CACHE_READ_FACTORS = dict.fromkeys(("gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"), 0.05)
-
-_WARNED: set[str] = set()
-
 Runner = Callable[[uuid.UUID, RunnerDeps], Awaitable[None]]
 FollowupRunner = Callable[[uuid.UUID, str, RunnerDeps], Awaitable[None]]
-
-
-def _prices(settings: Settings | None) -> dict[str, tuple[float, float]]:
-    return {**PRICES_USD_PER_MTOK, **(settings.codex_prices | settings.gemini_prices if settings else {})}
-
-
-def _price(model_id: str, prices: dict[str, tuple[float, float]]) -> tuple[float, float]:
-    if model_id in prices:
-        return prices[model_id]
-    if model_id not in _WARNED:
-        _WARNED.add(model_id)
-        log.warning("no price for model %r; counting its spend at the highest known rate", model_id)
-    return max(p[0] for p in prices.values()), max(p[1] for p in prices.values())
 
 
 async def claim_next(session: AsyncSession) -> uuid.UUID | None:
@@ -137,32 +108,6 @@ async def queue_position(session: AsyncSession, battle_id: uuid.UUID) -> int:
         )
     )
     return int(ahead or 0) + 1
-
-
-async def spend_today_usd(session: AsyncSession, settings: Settings | None = None) -> float:
-    """Model spend of battles created since midnight UTC, from the gateway's metered tokens."""
-    midnight = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-    rows = (
-        await session.execute(
-            select(
-                Battle.model_id,
-                func.coalesce(func.sum(GatewayToken.input_tokens), 0),
-                func.coalesce(func.sum(GatewayToken.cache_read_tokens), 0),
-                func.coalesce(func.sum(GatewayToken.output_tokens), 0),
-            )
-            .join(GatewayToken, GatewayToken.battle_id == Battle.id)
-            .where(Battle.created_at >= midnight, Battle.billing == "corridor")
-            .group_by(Battle.model_id)
-        )
-    ).all()
-    prices = _prices(settings)
-    total = 0.0
-    for model_id, tokens_in, cache_read, tokens_out in rows:
-        tokens_in, cache_read, tokens_out = int(tokens_in), int(cache_read), int(tokens_out)  # sums come back Decimal
-        in_price, out_price = _price(model_id, prices)
-        cache_price = in_price * CACHE_READ_FACTORS.get(model_id, CACHE_READ_FACTOR)
-        total += (tokens_in * in_price + cache_read * cache_price + tokens_out * out_price) / 1e6
-    return total
 
 
 async def paused(session: AsyncSession, settings: Settings) -> bool:
