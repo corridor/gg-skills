@@ -17,6 +17,7 @@ export type Skill = {
   category: string | null;
   description: string | null;
   example_tasks: string[];
+  source_url: string;
 };
 
 export type BattleSummary = { id: string; title: string; created_at: string };
@@ -37,7 +38,7 @@ export type Battle = {
   id: string;
   status: BattleStatus;
   queue_position: number;
-  skill: { id: string; name: string; repo: string };
+  skill: { id: string; name: string; repo: string; source_url: string };
   harness: string;
   harness_label: string;
   model: string;
@@ -50,6 +51,8 @@ export type Battle = {
   can_follow_up: boolean;
   events: BattleEvent[];
   files: { a: string[]; b: string[] };
+  /** Per side, a signed base URL a sandboxed preview frame can load files from without the cookie. */
+  preview?: { a: string; b: string };
   failure_side: Side | null;
   failure_reason: string | null;
   vote: Choice | null;
@@ -61,13 +64,20 @@ export type StreamStatus = { status: BattleStatus; queue_position: number };
 export type RankedEntry = {
   name: string;
   repo: string;
+  source_url: string;
   rate: number;
   low: number;
   high: number;
   results: number;
   verdict: string;
 };
-export type ProvisionalEntry = { name: string; repo: string; results: number; needed: number };
+export type ProvisionalEntry = {
+  name: string;
+  repo: string;
+  source_url: string;
+  results: number;
+  needed: number;
+};
 export type Leaderboard = { ranked: RankedEntry[]; provisional: ProvisionalEntry[] };
 
 export type NewBattle = { skill_id: string; harness: string; model: string; task: string; billing?: Billing };
@@ -123,8 +133,14 @@ export const disconnectChatGPT = () => request<void>("/api/me/chatgpt", { method
 export const acknowledgeChatGPTWelcome = () => post<void>("/api/me/chatgpt/welcome");
 export const giveConsent = () => post<void>("/api/me/consent");
 export const getOptions = () => request<Options>("/api/options");
-export const getSkills = (q = "", limit = 20, signal?: AbortSignal) =>
-  request<Skill[]>(`/api/skills?${new URLSearchParams({ q, limit: String(limit) })}`, { signal });
+export const getSkills = (q = "", limit = 20, signal?: AbortSignal, category = "", offset = 0) =>
+  request<Skill[]>(
+    `/api/skills?${new URLSearchParams({ q, category, limit: String(limit), offset: String(offset) })}`,
+    { signal },
+  );
+export type SkillCategories = { total: number; categories: { name: string; count: number }[] };
+export const getSkillCategories = (signal?: AbortSignal) =>
+  request<SkillCategories>("/api/skill-categories", { signal });
 export const getLeaderboard = (harness = "", model = "") =>
   request<Leaderboard>(`/api/leaderboard?${new URLSearchParams({ harness, model })}`);
 export const createBattle = (b: NewBattle) => post<{ id: string }>("/api/battles", b);

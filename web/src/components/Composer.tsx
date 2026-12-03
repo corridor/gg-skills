@@ -1,7 +1,9 @@
-import { type FormEvent, useEffect, useState } from "react";
-import type { Billing, Options, Skill } from "../api";
+import { type FormEvent, useCallback, useState } from "react";
+import { type Billing, getSkillCategories, getSkills, type Options, type Skill } from "../api";
 import { ChatGPTConnect } from "./ChatGPTConnect";
 import { PillPicker } from "./PillPicker";
+import { type LoadCategories, PAGE_SIZE, type SearchSkills, SkillPicker } from "./SkillPicker";
+import { SourceLink } from "./SourceLink";
 
 export type BattleRequest = {
   skillId: string;
@@ -17,11 +19,28 @@ type Props = {
   onSubmit: (v: BattleRequest) => void;
   busy: boolean;
   chatgptConnected?: boolean;
-  /** Looks skills up by name or repo for the picker's search box. */
-  onSearch?: (q: string, signal: AbortSignal) => Promise<Skill[]>;
+  /** Looks skills up for the skill picker; defaults to the API. */
+  searchSkills?: SearchSkills;
+  loadCategories?: LoadCategories;
 };
 
-const SEARCH_DELAY_MS = 250;
+const apiSearch: SearchSkills = (q, category, offset, signal) =>
+  getSkills(q, PAGE_SIZE, signal, category, offset);
+const apiCategories: LoadCategories = (signal) => getSkillCategories(signal);
+
+const chevron = (
+  <svg
+    width="12"
+    height="12"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    aria-hidden="true"
+  >
+    <path d="m6 9 6 6 6-6" />
+  </svg>
+);
 
 const layers = (
   <svg
@@ -41,40 +60,26 @@ const layers = (
   </svg>
 );
 
-export function Composer({ skills, options, onSubmit, busy, onSearch, chatgptConnected }: Props) {
+export function Composer({
+  skills,
+  options,
+  onSubmit,
+  busy,
+  chatgptConnected,
+  searchSkills = apiSearch,
+  loadCategories = apiCategories,
+}: Props) {
   const [task, setTask] = useState("");
   const [picked, setPicked] = useState<Skill>();
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<Skill[] | null>(null);
+  const [picking, setPicking] = useState(false);
+  const closePicker = useCallback(() => setPicking(false), []);
   const [harnessId, setHarnessId] = useState<string>();
   const [model, setModel] = useState<string>();
   const [preferChatGPT, setPreferChatGPT] = useState(true);
 
   // Choices fall back to the first entry, so the lists may arrive after the first render.
   const skill = picked ?? skills[0];
-  const menuSkills = results ?? skills;
 
-  // Debounced server search; a newer query aborts the older request so a late response can't replace it.
-  useEffect(() => {
-    if (!onSearch) return;
-    const q = query.trim();
-    if (!q) {
-      setResults(null);
-      return;
-    }
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => {
-      onSearch(q, ctrl.signal)
-        .then((found) => {
-          if (!ctrl.signal.aborted) setResults(found);
-        })
-        .catch(() => {});
-    }, SEARCH_DELAY_MS);
-    return () => {
-      clearTimeout(timer);
-      ctrl.abort();
-    };
-  }, [query, onSearch]);
   const harness = options.harnesses.find((h) => h.id === harnessId) ?? options.harnesses[0];
   const chosenModel = harness ? (harness.models.find((m) => m === model) ?? harness.models[0]) : undefined;
   const showChatGPT = options.siwc_enabled && harness?.id === "codex" && chatgptConnected !== undefined;
@@ -110,17 +115,17 @@ export function Composer({ skills, options, onSubmit, busy, onSearch, chatgptCon
           }}
         />
         <div className="composer-row">
-          <PillPicker
+          <button
+            type="button"
+            className="pill pill-accent"
             title="Skill"
-            accent
-            searchable
-            icon={layers}
-            label={skill ? skill.name : "No skills yet"}
-            selected={skill?.id}
-            items={menuSkills.map((s) => ({ value: s.id, label: s.name, hint: s.repo }))}
-            onQueryChange={onSearch ? setQuery : undefined}
-            onPick={(id) => setPicked(menuSkills.find((s) => s.id === id))}
-          />
+            aria-haspopup="dialog"
+            onClick={() => setPicking(true)}
+          >
+            {layers}
+            {skill ? skill.name : "Choose a skill"}
+            {chevron}
+          </button>
           <PillPicker
             title="Harness"
             label={harness ? harness.label : "No harness"}
@@ -156,6 +161,18 @@ export function Composer({ skills, options, onSubmit, busy, onSearch, chatgptCon
           </button>
         </div>
       </form>
+      {picking && (
+        <SkillPicker
+          selectedId={skill?.id}
+          search={searchSkills}
+          loadCategories={loadCategories}
+          onClose={closePicker}
+          onPick={(s) => {
+            setPicked(s);
+            setPicking(false);
+          }}
+        />
+      )}
       {showChatGPT && (
         <ChatGPTConnect
           connected={!!chatgptConnected}
@@ -164,13 +181,14 @@ export function Composer({ skills, options, onSubmit, busy, onSearch, chatgptCon
           disabled={busy}
         />
       )}
-      {skill && skill.example_tasks.length > 0 && (
+      {skill && (
         <div className="examples">
           {skill.example_tasks.slice(0, 3).map((ex) => (
             <button key={ex} type="button" className="chip" title={ex} onClick={() => setTask(ex)}>
               {ex}
             </button>
           ))}
+          <SourceLink href={skill.source_url} name={skill.name} />
         </div>
       )}
     </>

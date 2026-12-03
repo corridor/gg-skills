@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { getLeaderboard, getOptions, type Harness, type Leaderboard } from "../api";
+import { SourceLink } from "../components/SourceLink";
 
 const pct = (rate: number) => `${Math.round(rate * 100)}%`;
 
@@ -108,6 +109,7 @@ export function LeaderboardPage() {
                           <span className="skill-cell">
                             <span className="skill-name">{r.name}</span>
                             <span className="fine">{r.repo}</span>
+                            <SourceLink href={r.source_url} name={r.name} />
                           </span>
                         </td>
                         <td>
@@ -140,6 +142,7 @@ export function LeaderboardPage() {
                     <span className="skill-cell">
                       <span className="skill-name">{p.name}</span>
                       <span className="fine">{p.repo}</span>
+                      <SourceLink href={p.source_url} name={p.name} />
                     </span>
                     <span className="fine">{p.needed} more votes needed</span>
                   </li>

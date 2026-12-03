@@ -15,6 +15,7 @@ const options: Options = {
 const entry = (name: string, rate: number, results = 30) => ({
   name,
   repo: `org/${name}`,
+  source_url: `https://github.com/org/${name}`,
   rate,
   low: rate - 0.1,
   high: rate + 0.1,
@@ -62,7 +63,12 @@ describe("LeaderboardPage", () => {
   });
 
   it("empty state", async () => {
-    mockApi(() => ({ ranked: [], provisional: [{ name: "p", repo: "org/p", results: 5, needed: 15 }] }));
+    mockApi(() => ({
+      ranked: [],
+      provisional: [
+        { name: "p", repo: "org/p", source_url: "https://github.com/org/p", results: 5, needed: 15 },
+      ],
+    }));
     renderPage();
     expect(
       await screen.findByText("No skill has 20 votes yet. Start a battle to get things going."),

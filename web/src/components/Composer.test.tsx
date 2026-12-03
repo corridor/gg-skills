@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Options, Skill } from "../api";
 import { Composer } from "./Composer";
@@ -11,6 +11,7 @@ const skill = (id: string, name: string, example: string): Skill => ({
   category: "coding",
   description: "",
   example_tasks: [example],
+  source_url: `https://github.com/org/${name}`,
 });
 const skills = [skill("s1", "alpha", "Alpha example task"), skill("s2", "beta", "Beta example task")];
 const options: Options = {
@@ -31,11 +32,19 @@ test("clicking an example fills the task", async () => {
   expect(screen.getByLabelText("Task")).toHaveValue("Alpha example task");
 });
 
-test("submits chosen skill, harness, model and task", async () => {
+const categories = { total: 2, categories: [{ name: "coding", count: 2 }] };
+const pickerProps = (search = vi.fn().mockResolvedValue(skills)) => ({
+  searchSkills: search,
+  loadCategories: vi.fn().mockResolvedValue(categories),
+});
+
+test("submits the skill chosen in the picker, with harness, model and task", async () => {
   const onSubmit = vi.fn();
-  render(<Composer skills={skills} options={options} onSubmit={onSubmit} busy={false} />);
+  render(<Composer skills={skills} options={options} onSubmit={onSubmit} busy={false} {...pickerProps()} />);
   await userEvent.click(screen.getByRole("button", { name: /alpha/ }));
-  await userEvent.click(screen.getByRole("option", { name: /beta/ }));
+  const dialog = await screen.findByRole("dialog", { name: "Choose a skill" });
+  await userEvent.click(await within(dialog).findByRole("button", { name: /beta/ }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   await userEvent.type(screen.getByLabelText("Task"), "Build X");
   await userEvent.click(screen.getByRole("button", { name: "Start battle" }));
   expect(onSubmit).toHaveBeenCalledWith({
@@ -46,26 +55,33 @@ test("submits chosen skill, harness, model and task", async () => {
   });
 });
 
-test("typing in the skill search calls the API with the query, debounced", async () => {
-  const found = skill("s3", "gamma", "Gamma example task");
-  const onSearch = vi.fn().mockResolvedValue([found]);
-  render(<Composer skills={skills} options={options} onSubmit={() => {}} busy={false} onSearch={onSearch} />);
+test("the picker searches by text and filters by category", async () => {
+  const search = vi.fn().mockResolvedValue(skills);
+  render(
+    <Composer skills={skills} options={options} onSubmit={() => {}} busy={false} {...pickerProps(search)} />,
+  );
   await userEvent.click(screen.getByRole("button", { name: /alpha/ }));
-  await userEvent.type(screen.getByRole("searchbox"), "gam");
-  expect(await screen.findByRole("option", { name: /gamma/ })).toBeInTheDocument();
-  expect(onSearch).toHaveBeenCalledTimes(1);
-  expect(onSearch).toHaveBeenCalledWith("gam", expect.any(AbortSignal));
-  expect(screen.queryByRole("option", { name: /alpha/ })).not.toBeInTheDocument();
+  const dialog = await screen.findByRole("dialog");
+  expect(await within(dialog).findByRole("button", { name: /All\s*2/ })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await userEvent.click(
+    within(within(dialog).getByRole("group", { name: "Categories" })).getByRole("button", { name: /coding/ }),
+  );
+  await waitFor(() => expect(search).toHaveBeenLastCalledWith("", "coding", 0, expect.any(AbortSignal)));
+  await userEvent.type(within(dialog).getByRole("searchbox"), "gam");
+  await waitFor(() => expect(search).toHaveBeenLastCalledWith("gam", "coding", 0, expect.any(AbortSignal)));
+  expect(within(dialog).getByRole("link", { name: "Source of alpha on GitHub" })).toHaveAttribute(
+    "href",
+    "https://github.com/org/alpha",
+  );
 });
 
-test("a skill picked from search results stays chosen", async () => {
-  const onSubmit = vi.fn();
-  const onSearch = vi.fn().mockResolvedValue([skill("s3", "gamma", "g")]);
-  render(<Composer skills={skills} options={options} onSubmit={onSubmit} busy={false} onSearch={onSearch} />);
+test("Escape closes the picker", async () => {
+  render(<Composer skills={skills} options={options} onSubmit={() => {}} busy={false} {...pickerProps()} />);
   await userEvent.click(screen.getByRole("button", { name: /alpha/ }));
-  await userEvent.type(screen.getByRole("searchbox"), "gam");
-  await userEvent.click(await screen.findByRole("option", { name: /gamma/ }));
-  await userEvent.type(screen.getByLabelText("Task"), "Build X");
-  await userEvent.click(screen.getByRole("button", { name: "Start battle" }));
-  expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ skillId: "s3" }));
+  await screen.findByRole("dialog");
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

@@ -48,8 +48,6 @@ export function StartPage() {
       .catch(() => setLoadFailed(true));
   }, []);
 
-  const search = useCallback((q: string, signal: AbortSignal) => getSkills(q, 20, signal), []);
-
   const start = useCallback(
     async (v: BattleRequest) => {
       setBusy(true);
@@ -131,7 +129,6 @@ export function StartPage() {
           options={options}
           onSubmit={submit}
           busy={busy}
-          onSearch={search}
           chatgptConnected={me?.chatgpt_connected}
         />
       ) : (

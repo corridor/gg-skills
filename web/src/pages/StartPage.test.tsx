@@ -15,6 +15,7 @@ const skill: Skill = {
   category: null,
   description: null,
   example_tasks: [],
+  source_url: "https://github.com/org/alpha",
 };
 const options: Options = {
   siwc_enabled: false,
