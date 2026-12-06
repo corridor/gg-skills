@@ -1,4 +1,4 @@
-import { ApiError, getMe, openBattleStream } from "./api";
+import { ApiError, getMe, openChatStream } from "./api";
 
 class FakeEventSource {
   static last: FakeEventSource;
@@ -21,14 +21,14 @@ class FakeEventSource {
 beforeEach(() => vi.stubGlobal("EventSource", FakeEventSource));
 afterEach(() => vi.unstubAllGlobals());
 
-test("openBattleStream passes battle and status events to the callbacks", () => {
+test("openChatStream passes chat and status events to the callbacks", () => {
   const onEvent = vi.fn();
   const onStatus = vi.fn();
-  openBattleStream("b1", onEvent, onStatus);
+  openChatStream("b1", onEvent, onStatus);
   const src = FakeEventSource.last;
-  expect(src.url).toBe("/api/battles/b1/stream");
+  expect(src.url).toBe("/api/chats/b1/stream");
   const event = { id: 1, side: "a", turn: 1, kind: "text", payload: {} };
-  src.emit("battle", event);
+  src.emit("chat", event);
   src.emit("status", { status: "running", queue_position: 0 });
   expect(onEvent).toHaveBeenCalledWith(event);
   expect(onStatus).toHaveBeenCalledWith({ status: "running", queue_position: 0 });
@@ -36,14 +36,14 @@ test("openBattleStream passes battle and status events to the callbacks", () => 
 });
 
 test("the returned function closes the stream", () => {
-  const close = openBattleStream("b1", vi.fn(), vi.fn());
+  const close = openChatStream("b1", vi.fn(), vi.fn());
   close();
   expect(FakeEventSource.last.closed).toBe(true);
 });
 
 test("the stream closes itself on a final status", () => {
   const onStatus = vi.fn();
-  openBattleStream("b1", vi.fn(), onStatus);
+  openChatStream("b1", vi.fn(), onStatus);
   FakeEventSource.last.emit("status", { status: "ready", queue_position: 0 });
   expect(FakeEventSource.last.closed).toBe(false);
   FakeEventSource.last.emit("status", { status: "voted", queue_position: 0 });

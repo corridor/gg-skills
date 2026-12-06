@@ -1,7 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from ggskills.battles.rules import (
+from ggskills.chats.rules import (
     Outcome,
     SideOutcome,
     classify_outcome,
@@ -12,13 +12,13 @@ from ggskills.battles.rules import (
     skill_name_pattern,
     visible_events,
 )
-from ggskills.db.models import BattleEvent
+from ggskills.db.models import ChatEvent
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 
 
-def row(kind: str, *, hidden: bool = False, side: str = "a", **payload: Any) -> BattleEvent:
-    return BattleEvent(side=side, turn=1, kind=kind, payload=payload, hidden_before_vote=hidden)
+def row(kind: str, *, hidden: bool = False, side: str = "a", **payload: Any) -> ChatEvent:
+    return ChatEvent(side=side, turn=1, kind=kind, payload=payload, hidden_before_vote=hidden)
 
 
 def test_result_from_vote():

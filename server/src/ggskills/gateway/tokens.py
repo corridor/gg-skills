@@ -36,15 +36,13 @@ def hash_token(plaintext: str) -> str:
     return hashlib.sha256(plaintext.encode()).hexdigest()
 
 
-async def issue_token(
-    session: AsyncSession, battle_id: uuid.UUID, side: TokenSide, *, ttl_s: int, token_cap: int
-) -> str:
-    """A token for one side of a battle, with its own cap."""
+async def issue_token(session: AsyncSession, chat_id: uuid.UUID, side: TokenSide, *, ttl_s: int, token_cap: int) -> str:
+    """A token for one side of a chat, with its own cap."""
     plaintext = TOKEN_PREFIX + secrets.token_urlsafe(32)
     session.add(
         GatewayToken(
             token_hash=hash_token(plaintext),
-            battle_id=battle_id,
+            chat_id=chat_id,
             side=side,
             expires_at=datetime.now(UTC) + timedelta(seconds=ttl_s),
             token_cap=token_cap,
@@ -54,8 +52,8 @@ async def issue_token(
     return plaintext
 
 
-async def revoke_tokens(session: AsyncSession, battle_id: uuid.UUID) -> None:
-    await session.execute(update(GatewayToken).where(GatewayToken.battle_id == battle_id).values(revoked=True))
+async def revoke_tokens(session: AsyncSession, chat_id: uuid.UUID) -> None:
+    await session.execute(update(GatewayToken).where(GatewayToken.chat_id == chat_id).values(revoked=True))
     await session.flush()
 
 
@@ -121,10 +119,10 @@ async def _usage(session: AsyncSession, *where: ColumnElement[bool]) -> Usage:
     return Usage(int(row[0]), int(row[1]), int(row[2]), int(row[3]), row[4], row[5], row[6])
 
 
-async def battle_usage(session: AsyncSession, battle_id: uuid.UUID) -> Usage:
-    """Usage summed over all of the battle's tokens (both sides)."""
-    return await _usage(session, GatewayToken.battle_id == battle_id)
+async def chat_usage(session: AsyncSession, chat_id: uuid.UUID) -> Usage:
+    """Usage summed over all of the chat's tokens (both sides)."""
+    return await _usage(session, GatewayToken.chat_id == chat_id)
 
 
-async def side_usage(session: AsyncSession, battle_id: uuid.UUID, side: TokenSide) -> Usage:
-    return await _usage(session, GatewayToken.battle_id == battle_id, GatewayToken.side == side)
+async def side_usage(session: AsyncSession, chat_id: uuid.UUID, side: TokenSide) -> Usage:
+    return await _usage(session, GatewayToken.chat_id == chat_id, GatewayToken.side == side)

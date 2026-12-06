@@ -7,7 +7,7 @@ Read on 2026-12-02 from OpenAI's docs at https://developers.openai.com/siwc (the
 ## What it gives us
 
 A visitor signs in with their ChatGPT account and grants our app permission to run "eligible Responses API
-requests" on their ChatGPT plan. In gg-skills that means a Codex battle can bill the visitor's plan instead of
+requests" on their ChatGPT plan. In gg-skills that means a Codex chat can bill the visitor's plan instead of
 Corridor's OpenAI key. It doesn't grant access to their conversations.
 
 ## Status for a hosted site: pending OpenAI partner docs
@@ -77,13 +77,13 @@ Checks before saving a connection:
 Interpreter, native computer use, hosted MCP/connectors, audio/video input, the Files API, transcription. The Codex
 CLI's shell and patch tools are client-side function tools, which are supported.
 
-## Errors that matter to a battle
+## Errors that matter to a chat
 
 - **Plan usage limit:** HTTP 429 with `error.code = "subscription_sharing_usage_limit_exceeded"`, or a streamed
   `response.failed` event whose `response.error.code` is that value. The gateway marks the side's token
-  `plan_limited`; the battle is void with reason `plan_limit` (never a loss for either side).
+  `plan_limited`; the chat is void with reason `plan_limit` (never a loss for either side).
 - `subscription_sharing_user_not_eligible` (403), `subscription_sharing_invalid_user` (401),
-  `chatpass_v2_*` (403): the visitor's plan can't be used; a failed request voids the battle as infrastructure.
+  `chatpass_v2_*` (403): the visitor's plan can't be used; a failed request voids the chat as infrastructure.
 - Direct-admission failures before a stream may be `{"detail": "..."}` rather than an `error` object.
 
 ## UI wording (OpenAI's guidelines, which gg-skills follows over the plan's wording)

@@ -1,4 +1,4 @@
-from ggskills.battles.stream import FLUSH_S, SideStream
+from ggskills.chats.stream import FLUSH_S, SideStream
 from ggskills.harness.events import Event
 
 SKILL_DIR = "/home/agent/.claude/skills/frontend-design"

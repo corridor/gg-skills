@@ -1,4 +1,4 @@
-"""Sign in with ChatGPT: chatgpt_connections, battles.billing, gateway_tokens.plan_limited
+"""Sign in with ChatGPT: chatgpt_connections, chats.billing, gateway_tokens.plan_limited
 
 Revision ID: f1a7c3e9b5d2
 Revises: e4b8c1d2a9f0
@@ -17,8 +17,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column('battles', sa.Column('billing', sa.String(), server_default='corridor', nullable=False))
-    op.create_check_constraint('battles_billing_check', 'battles', "billing IN ('corridor', 'chatgpt')")
+    op.add_column('chats', sa.Column('billing', sa.String(), server_default='corridor', nullable=False))
+    op.create_check_constraint('chats_billing_check', 'chats', "billing IN ('corridor', 'chatgpt')")
     op.add_column(
         'gateway_tokens', sa.Column('plan_limited', sa.Boolean(), server_default=sa.text('false'), nullable=False)
     )
@@ -43,5 +43,5 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.drop_table('chatgpt_connections')
     op.drop_column('gateway_tokens', 'plan_limited')
-    op.drop_constraint('battles_billing_check', 'battles', type_='check')
-    op.drop_column('battles', 'billing')
+    op.drop_constraint('chats_billing_check', 'chats', type_='check')
+    op.drop_column('chats', 'billing')

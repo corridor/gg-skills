@@ -11,9 +11,9 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from ggskills import billing
-from ggskills.battles.runner import RunnerDeps, SandboxRegistry
+from ggskills.chats.runner import RunnerDeps, SandboxRegistry
 from ggskills.config import Settings
-from ggskills.db.models import Battle, BattleClosure, BattleFollowup, Skill, SkillVersion, User
+from ggskills.db.models import Chat, ChatClosure, ChatFollowup, Skill, SkillVersion, User
 from ggskills.gateway.tokens import add_usage, hash_token, issue_token
 from ggskills.worker import (
     claim_next,
@@ -24,7 +24,7 @@ from ggskills.worker import (
     spend_today_usd,
     worker_loop,
 )
-from tests.gateway.helpers import make_battle
+from tests.gateway.helpers import make_chat
 
 pytestmark = pytest.mark.docker
 
@@ -36,13 +36,13 @@ def settings(**overrides) -> Settings:
 
 
 async def queued(session: AsyncSession, *, age_s: int = 0, model_id: str = "claude-sonnet-5-5") -> uuid.UUID:
-    battle_id = await make_battle(session)
+    chat_id = await make_chat(session)
     await session.execute(
-        update(Battle)
-        .where(Battle.id == battle_id)
+        update(Chat)
+        .where(Chat.id == chat_id)
         .values(status="queued", model_id=model_id, created_at=datetime.now(UTC) - timedelta(seconds=age_s))
     )
-    return battle_id
+    return chat_id
 
 
 @pytest_asyncio.fixture
@@ -52,7 +52,7 @@ async def maker(engine: AsyncEngine) -> AsyncIterator[async_sessionmaker[AsyncSe
 
 @pytest_asyncio.fixture
 async def committed(maker: async_sessionmaker[AsyncSession]):
-    """Commits queued battles (the worker uses its own sessions) and deletes everything they made afterwards."""
+    """Commits queued chats (the worker uses its own sessions) and deletes everything they made afterwards."""
     made: list[uuid.UUID] = []
 
     async def _make(n: int, **kw) -> list[uuid.UUID]:
@@ -65,13 +65,13 @@ async def committed(maker: async_sessionmaker[AsyncSession]):
     yield _make
 
     async with maker() as s:
-        for battle_id in made:
-            battle = await s.get(Battle, battle_id)
-            if battle is None:
+        for chat_id in made:
+            chat = await s.get(Chat, chat_id)
+            if chat is None:
                 continue
-            version = await s.get(SkillVersion, battle.skill_version_id)
-            user_id = battle.user_id
-            await s.execute(delete(Battle).where(Battle.id == battle_id))
+            version = await s.get(SkillVersion, chat.skill_version_id)
+            user_id = chat.user_id
+            await s.execute(delete(Chat).where(Chat.id == chat_id))
             if version is not None:
                 await s.execute(delete(SkillVersion).where(SkillVersion.id == version.id))
                 await s.execute(delete(Skill).where(Skill.id == version.skill_id))
@@ -92,7 +92,7 @@ async def test_claim_next_skips_locked(maker, committed):
         await s1.commit()
         await s2.commit()
     async with maker() as s:
-        rows = (await s.scalars(select(Battle).where(Battle.id.in_(ids)))).all()
+        rows = (await s.scalars(select(Chat).where(Chat.id.in_(ids)))).all()
         assert all(b.status == "running" and b.started_at is not None for b in rows)
 
 
@@ -100,30 +100,30 @@ async def test_queue_position(db_session):
     first = await queued(db_session, age_s=30)
     second = await queued(db_session, age_s=20)
     third = await queued(db_session, age_s=10)
-    running = await make_battle(db_session)
+    running = await make_chat(db_session)
     assert [await queue_position(db_session, b) for b in (first, second, third)] == [1, 2, 3]
     assert await queue_position(db_session, running) == 0
     assert await queue_position(db_session, uuid.uuid4()) == 0
-    await db_session.execute(update(Battle).where(Battle.id == first).values(status="running"))
+    await db_session.execute(update(Chat).where(Chat.id == first).values(status="running"))
     assert await queue_position(db_session, second) == 1
 
 
-async def add_battle_usage(session, battle_id, i, o, cache=0):
-    plain = await issue_token(session, battle_id, "a", ttl_s=60, token_cap=10**12)
+async def add_chat_usage(session, chat_id, i, o, cache=0):
+    plain = await issue_token(session, chat_id, "a", ttl_s=60, token_cap=10**12)
     await add_usage(session, hash_token(plain), i, o, cache)
 
 
 async def test_spend_today_usd(db_session):
     before = await spend_today_usd(db_session)
-    battle_id = await queued(db_session)
-    await add_battle_usage(db_session, battle_id, M, M)
+    chat_id = await queued(db_session)
+    await add_chat_usage(db_session, chat_id, M, M)
     assert await spend_today_usd(db_session) == pytest.approx(before + 12.0)
 
 
 async def test_spend_prices_cache_reads_at_ten_percent(db_session):
     before = await spend_today_usd(db_session)
-    battle_id = await queued(db_session, model_id="claude-opus-5-5")
-    await add_battle_usage(db_session, battle_id, 0, 0, M)
+    chat_id = await queued(db_session, model_id="claude-opus-5-5")
+    await add_chat_usage(db_session, chat_id, 0, 0, M)
     assert await spend_today_usd(db_session) == pytest.approx(before + 0.4)
 
 
@@ -133,26 +133,26 @@ async def test_spend_prices_cache_reads_at_ten_percent(db_session):
 )
 async def test_spend_uses_gemini_4_standard_and_cache_rates(db_session, model_id, expected):
     before = await spend_today_usd(db_session)
-    battle_id = await queued(db_session, model_id=model_id)
-    await add_battle_usage(db_session, battle_id, M, M, M)
+    chat_id = await queued(db_session, model_id=model_id)
+    await add_chat_usage(db_session, chat_id, M, M, M)
     assert await spend_today_usd(db_session) == pytest.approx(before + expected)
 
 
-async def test_spend_ignores_battles_before_today(db_session):
+async def test_spend_ignores_chats_before_today(db_session):
     before = await spend_today_usd(db_session)
-    battle_id = await queued(db_session)
+    chat_id = await queued(db_session)
     await db_session.execute(
-        update(Battle).where(Battle.id == battle_id).values(created_at=datetime.now(UTC) - timedelta(days=2))
+        update(Chat).where(Chat.id == chat_id).values(created_at=datetime.now(UTC) - timedelta(days=2))
     )
-    await add_battle_usage(db_session, battle_id, M, M)
+    await add_chat_usage(db_session, chat_id, M, M)
     assert await spend_today_usd(db_session) == pytest.approx(before)
 
 
 async def test_unknown_model_priced_at_highest_rate_and_warned_once(db_session, caplog):
     billing._WARNED.clear()
     before = await spend_today_usd(db_session)
-    battle_id = await queued(db_session, model_id="mystery-1")
-    await add_battle_usage(db_session, battle_id, M, M)
+    chat_id = await queued(db_session, model_id="mystery-1")
+    await add_chat_usage(db_session, chat_id, M, M)
     with caplog.at_level(logging.WARNING, logger="ggskills.billing"):
         assert await spend_today_usd(db_session) == pytest.approx(before + 24.0)
         await spend_today_usd(db_session)
@@ -161,8 +161,8 @@ async def test_unknown_model_priced_at_highest_rate_and_warned_once(db_session, 
 
 async def test_codex_prices_from_settings(db_session):
     before = await spend_today_usd(db_session, settings(codex_prices={"gpt-x": (1.0, 3.0)}))
-    battle_id = await queued(db_session, model_id="gpt-x")
-    await add_battle_usage(db_session, battle_id, M, M)
+    chat_id = await queued(db_session, model_id="gpt-x")
+    await add_chat_usage(db_session, chat_id, M, M)
     assert await spend_today_usd(db_session, settings(codex_prices={"gpt-x": (1.0, 3.0)})) == pytest.approx(
         before + 4.0
     )
@@ -192,7 +192,7 @@ async def until(cond: Callable[[], Awaitable[bool]], timeout: float = 5.0) -> No
 
 async def count_status(maker, ids, status) -> int:
     async with maker() as s:
-        rows = await s.scalars(select(Battle.status).where(Battle.id.in_(ids)))
+        rows = await s.scalars(select(Chat.status).where(Chat.id.in_(ids)))
         return sum(r == status for r in rows)
 
 
@@ -201,13 +201,13 @@ async def test_loop_respects_concurrency(maker, committed):
     gate = asyncio.Event()
     started: list[uuid.UUID] = []
 
-    async def fake_runner(battle_id, deps):
-        started.append(battle_id)
+    async def fake_runner(chat_id, deps):
+        started.append(chat_id)
         await gate.wait()
 
     stop = asyncio.Event()
     task = asyncio.create_task(
-        worker_loop(deps_for(maker, max_concurrent_battles=2), poll_s=0.02, stop=stop, runner=fake_runner)
+        worker_loop(deps_for(maker, max_concurrent_chats=2), poll_s=0.02, stop=stop, runner=fake_runner)
     )
     try:
         await until(lambda: _async(len(started) >= 2))
@@ -228,16 +228,16 @@ async def _async(v):
 
 
 async def test_loop_pauses_at_ceiling(maker, committed):
-    spent, *_ = await committed(1)  # a battle with $2 of usage today, committed so the worker's sessions see it
+    spent, *_ = await committed(1)  # a chat with $2 of usage today, committed so the worker's sessions see it
     async with maker() as s:
-        await add_battle_usage(s, spent, M, 0)
-        await s.execute(update(Battle).where(Battle.id == spent).values(status="ready"))
+        await add_chat_usage(s, spent, M, 0)
+        await s.execute(update(Chat).where(Chat.id == spent).values(status="ready"))
         await s.commit()
     ids = await committed(2)
     started: list[uuid.UUID] = []
 
-    async def fake_runner(battle_id, deps):
-        started.append(battle_id)
+    async def fake_runner(chat_id, deps):
+        started.append(chat_id)
 
     stop = asyncio.Event()
     task = asyncio.create_task(
@@ -256,13 +256,13 @@ async def test_loop_survives_runner_exceptions(maker, committed):
     ids = await committed(3)
     seen: list[uuid.UUID] = []
 
-    async def boom(battle_id, deps):
-        seen.append(battle_id)
+    async def boom(chat_id, deps):
+        seen.append(chat_id)
         raise RuntimeError("boom")
 
     stop = asyncio.Event()
     task = asyncio.create_task(
-        worker_loop(deps_for(maker, max_concurrent_battles=1), poll_s=0.02, stop=stop, runner=boom)
+        worker_loop(deps_for(maker, max_concurrent_chats=1), poll_s=0.02, stop=stop, runner=boom)
     )
     try:
         await until(lambda: _async(len(seen) == 3))
@@ -276,10 +276,10 @@ async def test_loop_survives_runner_exceptions(maker, committed):
 # --- follow-ups, closures, the reaper and restart recovery -------------------------------------------------------
 
 
-async def followup_row(maker, battle_id: uuid.UUID, text: str = "Add a footer", *, status: str = "queued") -> uuid.UUID:
+async def followup_row(maker, chat_id: uuid.UUID, text: str = "Add a footer", *, status: str = "queued") -> uuid.UUID:
     async with maker() as s:
-        await s.execute(update(Battle).where(Battle.id == battle_id).values(status="running", turn=2))
-        row = BattleFollowup(battle_id=battle_id, turn=2, text=text, status=status)
+        await s.execute(update(Chat).where(Chat.id == chat_id).values(status="running", turn=2))
+        row = ChatFollowup(chat_id=chat_id, turn=2, text=text, status=status)
         s.add(row)
         await s.commit()
         return row.id
@@ -287,7 +287,7 @@ async def followup_row(maker, battle_id: uuid.UUID, text: str = "Add a footer", 
 
 async def followup_status(maker, followup_id: uuid.UUID) -> str:
     async with maker() as s:
-        return (await s.get_one(BattleFollowup, followup_id, populate_existing=True)).status
+        return (await s.get_one(ChatFollowup, followup_id, populate_existing=True)).status
 
 
 class Box:
@@ -316,11 +316,11 @@ async def test_claim_next_followup_skips_locked(maker, committed):
 
 
 async def test_loop_runs_followups_and_marks_them_done(maker, committed):
-    (battle_id,) = await committed(1)
-    async with maker() as s:  # the battle itself isn't queued, only its follow-up
-        await s.execute(update(Battle).where(Battle.id == battle_id).values(status="ready"))
+    (chat_id,) = await committed(1)
+    async with maker() as s:  # the chat itself isn't queued, only its follow-up
+        await s.execute(update(Chat).where(Chat.id == chat_id).values(status="ready"))
         await s.commit()
-    followup_id = await followup_row(maker, battle_id, "Add a footer")
+    followup_id = await followup_row(maker, chat_id, "Add a footer")
     calls: list[tuple[uuid.UUID, str]] = []
 
     async def fake_followup(bid, text, deps):
@@ -328,17 +328,17 @@ async def test_loop_runs_followups_and_marks_them_done(maker, committed):
 
     stop = asyncio.Event()
     task = asyncio.create_task(
-        worker_loop(deps_for(maker), poll_s=0.02, stop=stop, runner=no_battles, followup_runner=fake_followup)
+        worker_loop(deps_for(maker), poll_s=0.02, stop=stop, runner=no_chats, followup_runner=fake_followup)
     )
     try:
-        await until(lambda: _async(calls == [(battle_id, "Add a footer")]))
+        await until(lambda: _async(calls == [(chat_id, "Add a footer")]))
         await until(lambda: followup_is(maker, followup_id, "done"))
     finally:
         stop.set()
         await task
 
 
-async def no_battles(battle_id, deps):
+async def no_chats(chat_id, deps):
     raise AssertionError("no first turn expected")
 
 
@@ -347,23 +347,23 @@ async def followup_is(maker, followup_id, status) -> bool:
 
 
 async def test_followups_share_the_concurrency_cap(maker, committed):
-    queued_battle, followup_battle = await committed(2)
-    followup_id = await followup_row(maker, followup_battle)
+    queued_chat, followup_chat = await committed(2)
+    followup_id = await followup_row(maker, followup_chat)
     gate = asyncio.Event()
     started: list[str] = []
 
-    async def fake_runner(battle_id, deps):
-        started.append("battle")
+    async def fake_runner(chat_id, deps):
+        started.append("chat")
         await gate.wait()
 
-    async def fake_followup(battle_id, text, deps):
+    async def fake_followup(chat_id, text, deps):
         started.append("followup")
         await gate.wait()
 
     stop = asyncio.Event()
     task = asyncio.create_task(
         worker_loop(
-            deps_for(maker, max_concurrent_battles=1),
+            deps_for(maker, max_concurrent_chats=1),
             poll_s=0.02,
             stop=stop,
             runner=fake_runner,
@@ -373,79 +373,79 @@ async def test_followups_share_the_concurrency_cap(maker, committed):
     try:
         await until(lambda: _async(len(started) == 1))
         await asyncio.sleep(0.3)  # time to (wrongly) start the other
-        assert started == ["followup"]  # a visitor mid-battle goes first
+        assert started == ["followup"]  # a visitor mid-chat goes first
         gate.set()
-        await until(lambda: _async(sorted(started) == ["battle", "followup"]))
+        await until(lambda: _async(sorted(started) == ["chat", "followup"]))
     finally:
         gate.set()
         stop.set()
         await task
     assert await followup_status(maker, followup_id) == "done"
-    assert queued_battle  # claimed after the follow-up
+    assert queued_chat  # claimed after the follow-up
 
 
 async def test_loop_closes_sandboxes_on_request(maker, committed):
-    (battle_id,) = await committed(1)
+    (chat_id,) = await committed(1)
     async with maker() as s:
-        await s.execute(update(Battle).where(Battle.id == battle_id).values(status="voted"))
-        s.add(BattleClosure(battle_id=battle_id))
+        await s.execute(update(Chat).where(Chat.id == chat_id).values(status="voted"))
+        s.add(ChatClosure(chat_id=chat_id))
         await s.commit()
     deps = deps_for(maker)
     deps.registry = SandboxRegistry(maker)
     boxes = (Box(), Box())
-    deps.registry.put(battle_id, *cast(Any, boxes))
+    deps.registry.put(chat_id, *cast(Any, boxes))
 
     stop = asyncio.Event()
-    task = asyncio.create_task(worker_loop(deps, poll_s=0.02, stop=stop, runner=no_battles))
+    task = asyncio.create_task(worker_loop(deps, poll_s=0.02, stop=stop, runner=no_chats))
     try:
         await until(lambda: _async(all(b.closed for b in boxes)))
-        await until(lambda: no_closure(maker, battle_id))
+        await until(lambda: no_closure(maker, chat_id))
     finally:
         stop.set()
         await task
-    assert deps.registry.get(battle_id) is None
+    assert deps.registry.get(chat_id) is None
 
 
-async def no_closure(maker, battle_id) -> bool:
+async def no_closure(maker, chat_id) -> bool:
     async with maker() as s:
-        return await s.get(BattleClosure, battle_id) is None
+        return await s.get(ChatClosure, chat_id) is None
 
 
 async def test_loop_reaps_idle_sandboxes(maker, committed):
-    (battle_id,) = await committed(1)
+    (chat_id,) = await committed(1)
     async with maker() as s:
         await s.execute(
-            update(Battle)
-            .where(Battle.id == battle_id)
+            update(Chat)
+            .where(Chat.id == chat_id)
             .values(status="ready", last_activity_at=datetime.now(UTC) - timedelta(hours=1))
         )
         await s.commit()
     deps = deps_for(maker)
     deps.registry = SandboxRegistry(maker)
     boxes = (Box(), Box())
-    deps.registry.put(battle_id, *cast(Any, boxes))
+    deps.registry.put(chat_id, *cast(Any, boxes))
 
     stop = asyncio.Event()
-    task = asyncio.create_task(worker_loop(deps, poll_s=0.02, stop=stop, runner=no_battles))
+    task = asyncio.create_task(worker_loop(deps, poll_s=0.02, stop=stop, runner=no_chats))
     try:
         await until(lambda: _async(all(b.closed for b in boxes)))
     finally:
         stop.set()
         await task
-    assert await count_status(maker, [battle_id], "ready") == 1  # still votable
+    assert await count_status(maker, [chat_id], "ready") == 1  # still votable
 
 
 async def test_stopping_closes_kept_sandboxes(maker, committed):
-    (battle_id,) = await committed(1)
+    (chat_id,) = await committed(1)
     async with maker() as s:
-        await s.execute(update(Battle).where(Battle.id == battle_id).values(status="ready"))
+        await s.execute(update(Chat).where(Chat.id == chat_id).values(status="ready"))
         await s.commit()
     deps = deps_for(maker)
     deps.registry = SandboxRegistry(maker)
     boxes = (Box(), Box())
-    deps.registry.put(battle_id, *cast(Any, boxes))
+    deps.registry.put(chat_id, *cast(Any, boxes))
     stop = asyncio.Event()
-    task = asyncio.create_task(worker_loop(deps, poll_s=0.02, stop=stop, runner=no_battles))
+    task = asyncio.create_task(worker_loop(deps, poll_s=0.02, stop=stop, runner=no_chats))
     await asyncio.sleep(0.1)
     stop.set()
     await task
@@ -456,9 +456,9 @@ async def test_recover_orphans(maker, committed):
     open_ready, first_turn, followup_turn, finished = await committed(4)
     stuck = await followup_row(maker, followup_turn, status="running")  # sets status running, turn 2
     async with maker() as s:
-        await s.execute(update(Battle).where(Battle.id == open_ready).values(status="ready"))
-        await s.execute(update(Battle).where(Battle.id == first_turn).values(status="running", turn=1))
-        await s.execute(update(Battle).where(Battle.id == finished).values(status="voted"))
+        await s.execute(update(Chat).where(Chat.id == open_ready).values(status="ready"))
+        await s.execute(update(Chat).where(Chat.id == first_turn).values(status="running", turn=1))
+        await s.execute(update(Chat).where(Chat.id == finished).values(status="voted"))
         await s.commit()
 
     async with maker() as s:
@@ -470,8 +470,8 @@ async def test_recover_orphans(maker, committed):
             b.id: b
             for b in (
                 await s.scalars(
-                    select(Battle)
-                    .where(Battle.id.in_([open_ready, first_turn, followup_turn, finished]))
+                    select(Chat)
+                    .where(Chat.id.in_([open_ready, first_turn, followup_turn, finished]))
                     .execution_options(populate_existing=True)
                 )
             ).all()

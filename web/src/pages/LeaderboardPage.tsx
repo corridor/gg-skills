@@ -73,8 +73,7 @@ export function LeaderboardPage() {
         <>
           {board.ranked.length === 0 ? (
             <p className="muted">
-              No skill has 20 votes yet. Start a battle to get things going.{" "}
-              <Link to="/">Start a battle</Link>
+              No skill has 20 votes yet. Start a chat to get things going. <Link to="/">Start a chat</Link>
             </p>
           ) : (
             <div className="board-scroll">

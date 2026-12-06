@@ -2,15 +2,15 @@ import uuid
 
 import pytest
 
-from ggskills.battles.files import LocalFileStore, file_key
+from ggskills.chats.files import LocalFileStore, file_key
 
 
 def test_file_key_format_and_dotdot_rejected():
-    battle_id = uuid.uuid4()
-    assert file_key(battle_id, "a", "src/index.html") == f"{battle_id}/a/src/index.html"
+    chat_id = uuid.uuid4()
+    assert file_key(chat_id, "a", "src/index.html") == f"{chat_id}/a/src/index.html"
     for bad in ["../x", "src/../../x", "..", "/etc/passwd", ""]:
         with pytest.raises(ValueError):
-            file_key(battle_id, "a", bad)
+            file_key(chat_id, "a", bad)
 
 
 async def test_local_file_store_round_trip(tmp_path):

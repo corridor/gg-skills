@@ -12,7 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ggskills.api.app import create_app
 from ggskills.api.auth import GitHubUser
 from ggskills.config import Settings
-from ggskills.db.models import Battle, BattleEvent, Skill, SkillVersion, User
+from ggskills.db.models import Chat, ChatEvent, Skill, SkillVersion, User
+from ggskills.finder.agent import SkillFinder
 from ggskills.moderation import ModerationResult
 from ggskills.siwc.oauth import SIWCClient
 
@@ -30,7 +31,7 @@ def api_settings(**overrides: Any) -> Settings:
         "anthropic_api_key": "",
         "openai_api_key": "",
         "codex_models": [],
-        "battles_per_user_per_day": 20,
+        "chats_per_user_per_day": 20,
         "daily_spend_ceiling_usd": 50.0,
         "max_turns": 5,
     }
@@ -97,12 +98,16 @@ class Api:
         files: MemoryFileStore | None = None,
         github: FakeGitHub | None = None,
         siwc: SIWCClient | None = None,
+        finder: SkillFinder | None = None,
     ) -> None:
         self.settings = settings or api_settings()
         self.moderator = moderator or FakeModerator()
         self.files = files or MemoryFileStore()
         self.github = github or FakeGitHub()
-        self.app = create_app(self.settings, sessionmaker, self.moderator, self.files, self.github, siwc_client=siwc)
+        self.finder = finder
+        self.app = create_app(
+            self.settings, sessionmaker, self.moderator, self.files, self.github, siwc_client=siwc, skill_finder=finder
+        )
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://testserver")
@@ -117,7 +122,7 @@ class Api:
             yield c
 
 
-def battle_body(skill_id: uuid.UUID | str, **overrides: Any) -> dict[str, Any]:
+def chat_body(skill_id: uuid.UUID | str, **overrides: Any) -> dict[str, Any]:
     return {
         "skill_id": str(skill_id),
         "harness": "claude-code",
@@ -171,7 +176,7 @@ async def make_skill(
     return skill, version
 
 
-async def make_battle(
+async def make_chat(
     session: AsyncSession,
     *,
     user: User,
@@ -179,7 +184,7 @@ async def make_battle(
     status: str = "ready",
     skill_side: str = "a",
     **fields: Any,
-) -> Battle:
+) -> Chat:
     values: dict[str, Any] = {
         "harness": "claude-code",
         "model": "Sonnet 5.5",
@@ -188,32 +193,30 @@ async def make_battle(
         "skill_loaded": True,
         **fields,
     }
-    battle = Battle(user_id=user.id, skill_version_id=version.id, status=status, skill_side=skill_side, **values)
-    session.add(battle)
+    chat = Chat(user_id=user.id, skill_version_id=version.id, status=status, skill_side=skill_side, **values)
+    session.add(chat)
     await session.flush()
-    return battle
+    return chat
 
 
 async def add_event(
     session: AsyncSession,
-    battle_id: uuid.UUID,
+    chat_id: uuid.UUID,
     side: str,
     kind: str,
     payload: dict[str, Any] | None = None,
     *,
     hidden: bool = False,
     turn: int = 1,
-) -> BattleEvent:
-    row = BattleEvent(
-        battle_id=battle_id, side=side, turn=turn, kind=kind, payload=payload or {}, hidden_before_vote=hidden
-    )
+) -> ChatEvent:
+    row = ChatEvent(chat_id=chat_id, side=side, turn=turn, kind=kind, payload=payload or {}, hidden_before_vote=hidden)
     session.add(row)
     await session.flush()
     return row
 
 
-def shown(rows: list[BattleEvent]) -> list[dict[str, Any]]:
-    """What the API should show for these visible rows: ids are 1-based positions, never BattleEvent.id."""
+def shown(rows: list[ChatEvent]) -> list[dict[str, Any]]:
+    """What the API should show for these visible rows: ids are 1-based positions, never ChatEvent.id."""
     return [
         {"id": n, "side": row.side, "turn": row.turn, "kind": row.kind, "payload": row.payload}
         for n, row in enumerate(rows, start=1)
@@ -257,9 +260,7 @@ class Committed:
         async with self.maker() as s:
             user_ids = select(User.id).where(User.login.in_(self.logins))
             version_ids = select(SkillVersion.id).where(SkillVersion.skill_id.in_(self.skill_ids))
-            await s.execute(
-                delete(Battle).where(Battle.user_id.in_(user_ids) | Battle.skill_version_id.in_(version_ids))
-            )
+            await s.execute(delete(Chat).where(Chat.user_id.in_(user_ids) | Chat.skill_version_id.in_(version_ids)))
             await s.execute(delete(Skill).where(Skill.id.in_(self.skill_ids)))
             await s.execute(delete(User).where(User.login.in_(self.logins)))
             await s.commit()

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ggskills.billing import over_budget
 from ggskills.config import Settings
-from ggskills.db.models import Battle, Skill, SkillVersion, User
+from ggskills.db.models import Chat, Skill, SkillVersion, User
 from ggskills.gateway.skill_context import SKILL_MARKERS, has_skill_context
 from ggskills.gateway.tokens import (
     TokenRejected,
@@ -40,7 +40,7 @@ GEMINI_MODEL_PATH = r"v1(?:beta)?/models/(?P<model>[a-zA-Z0-9][a-zA-Z0-9._-]*)"
 GEMINI_MODEL_LIST = re.compile(r"v1(?:beta)?/models")
 GEMINI_MODEL_INFO = re.compile(GEMINI_MODEL_PATH)
 GEMINI_INFERENCE = re.compile(GEMINI_MODEL_PATH + r":(?:streamGenerateContent|generateContent|countTokens)")
-# Request headers never forwarded: host/length are recomputed; the battle credential is replaced.
+# Request headers never forwarded: host/length are recomputed; the chat credential is replaced.
 DROP_REQUEST = {"host", "content-length", "x-api-key", "authorization", "accept-encoding", "connection"}
 DROP_RESPONSE = {"content-length", "transfer-encoding", "connection", "content-encoding"}
 # R18: only these (method, path) pairs are proxied with the real key; everything else is a 404.
@@ -74,7 +74,7 @@ def extract_token(provider: str, headers: Mapping[str, str]) -> str:
 
 
 def corridor_auth_headers(provider: str, settings: Settings) -> dict[str, str]:
-    """Returns Corridor credentials for an application-billed battle."""
+    """Returns Corridor credentials for an application-billed chat."""
     if provider == "anthropic":
         return {"x-api-key": settings.anthropic_api_key}
     if provider == "gemini":
@@ -127,30 +127,30 @@ def create_gateway_app(
             async with sessionmaker() as session:
                 row = await check_token(session, plaintext)
                 token_hash = row.token_hash
-                battle = await session.get_one(Battle, row.battle_id)
-                chatgpt = battle.billing == "chatgpt"
-                user_id = battle.user_id
+                chat = await session.get_one(Chat, row.chat_id)
+                chatgpt = chat.billing == "chatgpt"
+                user_id = chat.user_id
                 limited = row.plan_limited
-                # Corridor pays for this battle: stop once the visitor has used up today's budget. A 403, not a
+                # Corridor pays for this chat: stop once the visitor has used up today's budget. A 403, not a
                 # 429, so the CLI gives up instead of retrying until the turn times out.
                 if not chatgpt and await over_budget(session, settings, await session.get_one(User, user_id)):
                     await mark_budget_limited(session, token_hash)
                     await session.commit()
                     return JSONResponse({"error": "daily usage limit reached"}, status_code=403)
                 marker = (
-                    SKILL_MARKERS.get((battle.harness, provider, path))
-                    if battle.turn == 1 and row.side == battle.skill_side and not row.skill_loaded
+                    SKILL_MARKERS.get((chat.harness, provider, path))
+                    if chat.turn == 1 and row.side == chat.skill_side and not row.skill_loaded
                     else None
                 )
         except TokenRejected as e:
             return JSONResponse({"error": str(e)}, status_code=e.status)
 
-        if (provider == "gemini") != (battle.harness == "gemini"):
+        if (provider == "gemini") != (chat.harness == "gemini"):
             return JSONResponse({"error": "invalid billing provider"}, status_code=403)
         if provider == "gemini":
             model_route = GEMINI_INFERENCE.fullmatch(path) or GEMINI_MODEL_INFO.fullmatch(path)
-            if model_route is not None and model_route["model"] != battle.model_id:
-                return JSONResponse({"error": "invalid battle model"}, status_code=403)
+            if model_route is not None and model_route["model"] != chat.model_id:
+                return JSONResponse({"error": "invalid chat model"}, status_code=403)
             if not settings.gemini_api_key:
                 await record(token_hash, None, True)
                 return JSONResponse({"error": "Gemini API key is not configured"}, status_code=503)
@@ -181,9 +181,9 @@ def create_gateway_app(
                     skill = await session.scalar(
                         select(Skill.name)
                         .join(SkillVersion, SkillVersion.skill_id == Skill.id)
-                        .where(SkillVersion.id == battle.skill_version_id)
+                        .where(SkillVersion.id == chat.skill_version_id)
                     )
-                    if skill and has_skill_context(battle.harness, skill_payload, skill):
+                    if skill and has_skill_context(chat.harness, skill_payload, skill):
                         await mark_skill_loaded(session, token_hash)
                         await session.commit()
 

@@ -26,19 +26,23 @@ class Settings(BaseSettings):
     github_client_id: str = ""
     github_client_secret: str = ""
     dev_login: bool = False
-    max_concurrent_battles: int = 4
+    max_concurrent_chats: int = 4
     daily_spend_ceiling_usd: float = 50.0
-    battles_per_user_per_day: int = 20
-    # what one visitor's battles may cost Corridor per UTC day, priced per model; visitors only see a 0-100% meter
+    chats_per_user_per_day: int = 20
+    # what one visitor's chats may cost Corridor per UTC day, priced per model; visitors only see a 0-100% meter
     user_daily_budget_usd: float = 2.0
     # people who sign in with a verified email on this domain are admins: no per-visitor limits, and they see costs
     admin_email_domain: str = "corridorplatforms.com"
     # GitHub logins that are admins whatever their email, for a GitHub app that can't read emails; a JSON list
     admin_github_logins: list[str] = []
-    # each one is a model call, and a rejected task makes no battle, so it is capped on its own
+    # each one is a model call, and a rejected task makes no chat, so it is capped on its own
     moderation_attempts_per_day: int = 40
-    turn_timeout_s: int = 600
-    battle_max_s: int = 3600
+    # the skill finder: the Gemini model its agent runs on, and finds per visitor per UTC day (admins: no limit)
+    finder_model: str = "gemini-4-hydrogen"
+    finder_per_user_per_day: int = 30
+    # where the local embedding model is kept between restarts; empty means fastembed's default (a temp folder)
+    embedding_cache_dir: str = ""
+    chat_max_s: int = 3600
     idle_shutdown_s: int = 900
     max_turns: int = 5
     sandbox_image: str = "ggskills-sandbox:dev"
@@ -46,7 +50,7 @@ class Settings(BaseSettings):
     files_dir: str = "/data/files"
     # a runaway guard per side, not a budget: CLIs resend context and cache reads are metered as input
     per_side_token_cap: int = 3_000_000
-    # Sign in with ChatGPT (Codex battles on the visitor's own ChatGPT plan); off until OpenAI approves the
+    # Sign in with ChatGPT (Codex chats on the visitor's own ChatGPT plan); off until OpenAI approves the
     # integration. See docs/siwc-notes.md.
     siwc_enabled: bool = False
     siwc_client_id: str = ""

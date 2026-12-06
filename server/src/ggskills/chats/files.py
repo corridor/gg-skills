@@ -15,10 +15,10 @@ def _check_relative(path: str) -> None:
         raise ValueError(f"unsafe file path: {path!r}")
 
 
-def file_key(battle_id: uuid.UUID, side: str, path: str) -> str:
-    """The storage key for a file an agent made: `{battle_id}/{side}/{path}`."""
+def file_key(chat_id: uuid.UUID, side: str, path: str) -> str:
+    """The storage key for a file an agent made: `{chat_id}/{side}/{path}`."""
     _check_relative(path)
-    return f"{battle_id}/{side}/{path}"
+    return f"{chat_id}/{side}/{path}"
 
 
 class LocalFileStore:

@@ -57,7 +57,7 @@ def upgrade() -> None:
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('skill_id', 'commit_sha')
     )
-    op.create_table('battles',
+    op.create_table('chats',
     sa.Column('id', sa.UUID(), nullable=False),
     sa.Column('user_id', sa.UUID(), nullable=False),
     sa.Column('skill_version_id', sa.UUID(), nullable=False),
@@ -82,16 +82,16 @@ def upgrade() -> None:
     sa.Column('harness_versions', postgresql.JSONB(astext_type=sa.Text()), server_default=sa.text("'{}'::jsonb"), nullable=False),
     sa.Column('hidden', sa.Boolean(), server_default=sa.text('false'), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-    sa.CheckConstraint("result IS NULL OR result IN ('skill', 'baseline', 'tie', 'bad')", name='battles_result_check'),
-    sa.CheckConstraint("result_source IS NULL OR result_source IN ('vote', 'auto')", name='battles_result_source_check'),
-    sa.CheckConstraint("skill_side IN ('a', 'b')", name='battles_skill_side_check'),
-    sa.CheckConstraint("status IN ('queued', 'running', 'ready', 'voted', 'void', 'auto')", name='battles_status_check'),
-    sa.CheckConstraint("vote IS NULL OR vote IN ('a', 'b', 'tie', 'bad')", name='battles_vote_check'),
+    sa.CheckConstraint("result IS NULL OR result IN ('skill', 'baseline', 'tie', 'bad')", name='chats_result_check'),
+    sa.CheckConstraint("result_source IS NULL OR result_source IN ('vote', 'auto')", name='chats_result_source_check'),
+    sa.CheckConstraint("skill_side IN ('a', 'b')", name='chats_skill_side_check'),
+    sa.CheckConstraint("status IN ('queued', 'running', 'ready', 'voted', 'void', 'auto')", name='chats_status_check'),
+    sa.CheckConstraint("vote IS NULL OR vote IN ('a', 'b', 'tie', 'bad')", name='chats_vote_check'),
     sa.ForeignKeyConstraint(['skill_version_id'], ['skill_versions.id'], ),
     sa.ForeignKeyConstraint(['user_id'], ['users.id'], ),
     sa.PrimaryKeyConstraint('id')
     )
-    op.create_index(op.f('ix_battles_user_id'), 'battles', ['user_id'], unique=False)
+    op.create_index(op.f('ix_chats_user_id'), 'chats', ['user_id'], unique=False)
     op.create_table('skill_files',
     sa.Column('version_id', sa.UUID(), nullable=False),
     sa.Column('path', sa.String(), nullable=False),
@@ -100,32 +100,32 @@ def upgrade() -> None:
     sa.ForeignKeyConstraint(['version_id'], ['skill_versions.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('version_id', 'path')
     )
-    op.create_table('battle_events',
+    op.create_table('chat_events',
     sa.Column('id', sa.BigInteger(), autoincrement=True, nullable=False),
-    sa.Column('battle_id', sa.UUID(), nullable=False),
+    sa.Column('chat_id', sa.UUID(), nullable=False),
     sa.Column('side', sa.String(), nullable=False),
     sa.Column('turn', sa.Integer(), nullable=False),
     sa.Column('kind', sa.String(), nullable=False),
     sa.Column('payload', postgresql.JSONB(astext_type=sa.Text()), server_default=sa.text("'{}'::jsonb"), nullable=False),
     sa.Column('hidden_before_vote', sa.Boolean(), server_default=sa.text('false'), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-    sa.ForeignKeyConstraint(['battle_id'], ['battles.id'], ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['chat_id'], ['chats.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
-    op.create_index('ix_battle_events_battle_id_id', 'battle_events', ['battle_id', 'id'], unique=False)
-    op.create_table('battle_files',
-    sa.Column('battle_id', sa.UUID(), nullable=False),
+    op.create_index('ix_chat_events_chat_id_id', 'chat_events', ['chat_id', 'id'], unique=False)
+    op.create_table('chat_files',
+    sa.Column('chat_id', sa.UUID(), nullable=False),
     sa.Column('side', sa.String(), nullable=False),
     sa.Column('path', sa.String(), nullable=False),
     sa.Column('size', sa.BigInteger(), nullable=False),
     sa.Column('storage_key', sa.String(), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-    sa.ForeignKeyConstraint(['battle_id'], ['battles.id'], ondelete='CASCADE'),
-    sa.PrimaryKeyConstraint('battle_id', 'side', 'path')
+    sa.ForeignKeyConstraint(['chat_id'], ['chats.id'], ondelete='CASCADE'),
+    sa.PrimaryKeyConstraint('chat_id', 'side', 'path')
     )
     op.create_table('gateway_tokens',
     sa.Column('token_hash', sa.String(), nullable=False),
-    sa.Column('battle_id', sa.UUID(), nullable=False),
+    sa.Column('chat_id', sa.UUID(), nullable=False),
     sa.Column('expires_at', sa.DateTime(timezone=True), nullable=False),
     sa.Column('revoked', sa.Boolean(), server_default=sa.text('false'), nullable=False),
     sa.Column('input_tokens', sa.BigInteger(), server_default=sa.text('0'), nullable=False),
@@ -133,23 +133,23 @@ def upgrade() -> None:
     sa.Column('upstream_errors', sa.Integer(), server_default=sa.text('0'), nullable=False),
     sa.Column('token_cap', sa.BigInteger(), nullable=False),
     sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-    sa.ForeignKeyConstraint(['battle_id'], ['battles.id'], ondelete='CASCADE'),
+    sa.ForeignKeyConstraint(['chat_id'], ['chats.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('token_hash')
     )
-    op.create_index(op.f('ix_gateway_tokens_battle_id'), 'gateway_tokens', ['battle_id'], unique=False)
+    op.create_index(op.f('ix_gateway_tokens_chat_id'), 'gateway_tokens', ['chat_id'], unique=False)
     # ### end Alembic commands ###
 
 
 def downgrade() -> None:
     # ### commands auto generated by Alembic - please adjust! ###
-    op.drop_index(op.f('ix_gateway_tokens_battle_id'), table_name='gateway_tokens')
+    op.drop_index(op.f('ix_gateway_tokens_chat_id'), table_name='gateway_tokens')
     op.drop_table('gateway_tokens')
-    op.drop_table('battle_files')
-    op.drop_index('ix_battle_events_battle_id_id', table_name='battle_events')
-    op.drop_table('battle_events')
+    op.drop_table('chat_files')
+    op.drop_index('ix_chat_events_chat_id_id', table_name='chat_events')
+    op.drop_table('chat_events')
     op.drop_table('skill_files')
-    op.drop_index(op.f('ix_battles_user_id'), table_name='battles')
-    op.drop_table('battles')
+    op.drop_index(op.f('ix_chats_user_id'), table_name='chats')
+    op.drop_table('chats')
     op.drop_table('skill_versions')
     op.drop_table('users')
     op.drop_table('skills')

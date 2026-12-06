@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from ggskills.db.models import Battle, BattleClosure, BattleFollowup, ChatGPTConnection, Skill, SkillVersion, User
+from ggskills.db.models import Chat, ChatClosure, ChatFollowup, ChatGPTConnection, Skill, SkillVersion, User
 
 pytestmark = pytest.mark.docker
 
@@ -22,7 +22,7 @@ def _skill(repo: str = "acme/skills", name: str = "tdd") -> Skill:
     )
 
 
-async def test_battle_round_trip(db_session):
+async def test_chat_round_trip(db_session):
     user = User(github_id=1, login="octocat", github_created_at=datetime(2015, 1, 1, tzinfo=UTC))
     skill = _skill()
     db_session.add_all([user, skill])
@@ -30,7 +30,7 @@ async def test_battle_round_trip(db_session):
     version = SkillVersion(skill_id=skill.id, commit_sha="a" * 40, status="live")
     db_session.add(version)
     await db_session.flush()
-    battle = Battle(
+    chat = Chat(
         user_id=user.id,
         skill_version_id=version.id,
         harness="claude-code",
@@ -40,13 +40,13 @@ async def test_battle_round_trip(db_session):
         skill_side="a",
         status="queued",
     )
-    db_session.add(battle)
+    db_session.add(chat)
     await db_session.flush()
-    battle_id = battle.id
+    chat_id = chat.id
     db_session.expire_all()
 
-    loaded = await db_session.get(Battle, battle_id)
-    assert isinstance(battle_id, uuid.UUID)
+    loaded = await db_session.get(Chat, chat_id)
+    assert isinstance(chat_id, uuid.UUID)
     assert loaded.status == "queued"
     assert loaded.turn == 1
     assert loaded.counted is False
@@ -61,7 +61,7 @@ async def test_skill_unique_repo_name(db_session):
         await db_session.flush()
 
 
-async def _battle(db_session) -> Battle:
+async def _chat(db_session) -> Chat:
     user = User(github_id=2, login="hubot", github_created_at=datetime(2015, 1, 1, tzinfo=UTC))
     skill = _skill(name="followups")
     db_session.add_all([user, skill])
@@ -69,7 +69,7 @@ async def _battle(db_session) -> Battle:
     version = SkillVersion(skill_id=skill.id, commit_sha="b" * 40, status="live")
     db_session.add(version)
     await db_session.flush()
-    battle = Battle(
+    chat = Chat(
         user_id=user.id,
         skill_version_id=version.id,
         harness="claude-code",
@@ -79,41 +79,41 @@ async def _battle(db_session) -> Battle:
         skill_side="b",
         status="ready",
     )
-    db_session.add(battle)
+    db_session.add(chat)
     await db_session.flush()
-    return battle
+    return chat
 
 
 async def test_followup_closure_and_sandboxes_closed_at(db_session):
-    battle = await _battle(db_session)
-    assert battle.sandboxes_closed_at is None
-    db_session.add(BattleFollowup(battle_id=battle.id, turn=2, text="Add a footer"))
-    db_session.add(BattleClosure(battle_id=battle.id))
-    battle.sandboxes_closed_at = datetime.now(UTC)
+    chat = await _chat(db_session)
+    assert chat.sandboxes_closed_at is None
+    db_session.add(ChatFollowup(chat_id=chat.id, turn=2, text="Add a footer"))
+    db_session.add(ChatClosure(chat_id=chat.id))
+    chat.sandboxes_closed_at = datetime.now(UTC)
     await db_session.flush()
-    battle_id = battle.id
+    chat_id = chat.id
     db_session.expire_all()
 
-    followup = (await db_session.scalars(select(BattleFollowup).where(BattleFollowup.battle_id == battle_id))).one()
+    followup = (await db_session.scalars(select(ChatFollowup).where(ChatFollowup.chat_id == chat_id))).one()
     assert (followup.turn, followup.text, followup.status) == (2, "Add a footer", "queued")
-    assert (await db_session.get(BattleClosure, battle_id)) is not None
-    loaded = await db_session.get(Battle, battle_id, populate_existing=True)
+    assert (await db_session.get(ChatClosure, chat_id)) is not None
+    loaded = await db_session.get(Chat, chat_id, populate_existing=True)
     assert loaded is not None and loaded.sandboxes_closed_at is not None
 
 
 async def test_followup_status_is_checked(db_session):
-    battle = await _battle(db_session)
-    db_session.add(BattleFollowup(battle_id=battle.id, turn=2, text="x", status="lost"))
+    chat = await _chat(db_session)
+    db_session.add(ChatFollowup(chat_id=chat.id, turn=2, text="x", status="lost"))
     with pytest.raises(IntegrityError):
         await db_session.flush()
 
 
 async def test_chatgpt_connection_and_billing_columns(db_session):
-    battle = await _battle(db_session)
-    assert battle.billing == "corridor"
+    chat = await _chat(db_session)
+    assert chat.billing == "corridor"
     db_session.add(
         ChatGPTConnection(
-            user_id=battle.user_id,
+            user_id=chat.user_id,
             client_id="oaiapp_x",
             account_id="sub-1",
             access_token_enc=b"a",
@@ -124,6 +124,6 @@ async def test_chatgpt_connection_and_billing_columns(db_session):
         )
     )
     await db_session.flush()
-    battle.billing = "nobody"
+    chat.billing = "nobody"
     with pytest.raises(IntegrityError):
         await db_session.flush()

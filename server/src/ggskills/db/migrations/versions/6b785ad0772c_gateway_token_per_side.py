@@ -17,7 +17,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     # Tokens issued before this revision were shared by both sides; they are attributed to side a so that
-    # battle-wide sums (spend) stay unchanged. The default only backfills existing rows.
+    # chat-wide sums (spend) stay unchanged. The default only backfills existing rows.
     op.add_column('gateway_tokens', sa.Column('side', sa.String(), server_default='a', nullable=False))
     op.alter_column('gateway_tokens', 'side', server_default=None)
     op.create_check_constraint('gateway_tokens_side_check', 'gateway_tokens', "side IN ('a', 'b')")

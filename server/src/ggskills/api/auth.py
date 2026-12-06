@@ -336,7 +336,14 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
                     {"model": model, **_spend_json(spend)}
                     for model, spend in sorted(ever.items(), key=lambda kv: -kv[1].cost_usd)
                 ],
-                "top_users": [{"login": u.login, "battles": u.battles, **_spend_json(u.spend)} for u in top],
+                "top_users": [{"login": u.login, "chats": u.chats, **_spend_json(u.spend)} for u in top],
+                "finder": {
+                    "today": _spend_json(await billing.finder_spend(session, settings, since=billing.midnight_utc())),
+                    "this_month": _spend_json(
+                        await billing.finder_spend(session, settings, since=billing.month_start_utc())
+                    ),
+                    "all_time": _spend_json(await billing.finder_spend(session, settings)),
+                },
             }
             return JSONResponse(body, headers={"Cache-Control": "private, no-store"})
 

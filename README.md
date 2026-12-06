@@ -4,11 +4,12 @@ GG Playground finds out which agent skills actually help. A visitor picks a skil
 
 ## What's in it
 
-- **Blind battles.** Claude Code, Codex, and Gemini CLI run in sandboxes with no internet access. Their output streams live into two answer columns as text, tool calls, and file changes. The skill's name is masked until the vote so it can't give the answer away.
+- **Blind side-by-side chats.** Claude Code, Codex, and Gemini CLI run in sandboxes with no internet access. Their output streams live into two answer columns as text, tool calls, and file changes. The skill's name is masked until the vote so it can't give the answer away.
 - **Follow-ups.** After the first answers, the visitor can send more messages, and both sides get them, for up to `GGSKILLS_MAX_TURNS` turns.
 - **A file canvas for nearly any file the agents make.** It shows code with syntax highlighting, rendered HTML, Markdown, and SVG pages. It also shows PDF, Word, Excel, CSV, PowerPoint, Jupyter notebooks, images, audio, video, zip archives, and fonts. Other files show as text, or as a hex dump if they aren't text.
 - **A skill catalog from all of GitHub.** It holds thousands of openly licensed skills, imported once into Postgres. Each skill has a category, example tasks, and a **Source** link to its original folder on GitHub.
 - **A skill picker.** It has search, category filters, and a source link on every skill.
+- **A skill finder.** A visitor describes their task and an agent suggests the three skills that fit it best, each with a reason. The agent searches the catalog by meaning with a small local embedding model, so searching costs no tokens.
 - **A leaderboard.** It shows how often each skill's side wins, overall or per harness.
 - **Usage limits.** Visitors get a daily budget, priced per model, and see it only as a 0–100% meter on the Settings page. Admins have no limit and see exact tokens and cost, their own and the whole site's.
 
@@ -31,18 +32,18 @@ flowchart LR
 
 | Part | What it does |
 |---|---|
-| `web/` | React app: start page, battle view, file canvas, leaderboard, settings. |
-| `server/` API | Sign-in, the catalog, battles, votes, the live event stream, and file previews. |
-| `server/` worker | Claims queued battles and runs both sides at once. It installs the skill on one side only and collects each side's files. |
-| `server/` gateway | The only way out of a sandbox. It swaps the short-lived battle token for the real provider key, meters every token, and enforces caps. |
+| `web/` | React app: start page, chat view, file canvas, leaderboard, settings. |
+| `server/` API | Sign-in, the catalog, chats, votes, the live event stream, and file previews. |
+| `server/` worker | Claims queued chats and runs both sides at once. It installs the skill on one side only and collects each side's files. |
+| `server/` gateway | The only way out of a sandbox. It swaps the short-lived chat token for the real provider key, meters every token, and enforces caps. |
 | `sandbox/` | The image both sides run in, with the agent CLIs pinned. See [sandbox/README.md](sandbox/README.md). |
-| Postgres | Users, skills, battles, events, votes, and token usage. Skill files are stored once per unique content (by SHA-256), so identical files across skills and versions cost nothing extra. |
+| Postgres | Users, skills, chats, events, votes, and token usage. Skill files are stored once per unique content (by SHA-256), so identical files across skills and versions cost nothing extra. |
 
-A battle's outcome is decided like this:
+A chat's outcome is decided like this:
 
 - If both sides finish, the visitor votes.
 - If one side crashes or times out, the side that finished wins automatically.
-- If the cause isn't the agent's fault, the battle is void and doesn't count. That includes a provider outage, a lost sandbox, or the visitor running out of their ChatGPT plan or daily budget.
+- If the cause isn't the agent's fault, the chat is void and doesn't count. That includes a provider outage, a lost sandbox, or the visitor running out of their ChatGPT plan or daily budget.
 
 ## Run it locally
 
@@ -93,24 +94,36 @@ cd server
 uv run --env-file ../.env ggskills catalog import-all              # every skill on GitHub, one time
 uv run --env-file ../.env ggskills catalog import owner/repository  # add or refresh one repo
 uv run --env-file ../.env ggskills catalog categorize              # label categories and example tasks
+uv run --env-file ../.env ggskills catalog embed                   # fingerprint skills for the skill finder
 ```
+
+On an Intel Mac the embedding runtime isn't available, so run `embed` in the API container instead: `docker compose exec api ggskills catalog embed`.
 
 - **What it imports:** `import-all` searches GitHub for `SKILL.md` files and for repos tagged as agent skills. It imports every skill whose license allows it.
 - **What it needs:** a GitHub token in `GH_TOKEN` or a `gh` login. Because of GitHub's rate limits it takes hours, and you can stop it whenever you have enough. Run it again later and it skips repos that haven't changed.
 - **When skills appear:** a skill goes live right away unless the runnable check flags it, for example because it needs an MCP server or an API key. Flagged skills wait for `ggskills catalog approve owner/repo/skill`.
 - **Removing a skill:** set its `status` to `rejected`. A later import won't list it again.
 
+## Skill finder
+
+The finder (`POST /api/skills/recommend`) gives a signed-in visitor up to three skills for their task.
+
+- **Search.** `ggskills catalog embed` turns each listed skill's name, category, and description into a vector with `BAAI/bge-small-en-v1.5`, a small model that runs on the CPU. Run it after every import or categorize. The API keeps the vectors in memory and searches them by meaning.
+- **Agent.** Gemini (`GGSKILLS_FINDER_MODEL`) searches with its own phrasings, up to four times, then picks the best three and says why each fits. Without a Gemini key, or if the model fails, the finder returns the closest skills to the task without reasons.
+- **Model files.** The embedding model (about 130 MB) downloads on first use into `GGSKILLS_EMBEDDING_CACHE_DIR`.
+- **Limits and cost.** Visitors get `GGSKILLS_FINDER_PER_USER_PER_DAY` finds a day (30 by default); admins have no limit. Admins see the finder's spending on the Settings page.
+
 ## Limits and admins
 
 | Who | Limit | Settings page shows |
 |---|---|---|
-| Visitors | Battles may cost up to `GGSKILLS_USER_DAILY_BUDGET_USD` per UTC day ($2 by default), priced per model, and up to `GGSKILLS_BATTLES_PER_USER_PER_DAY` battles. | A daily-limit meter from 0 to 100% and when it resets. |
+| Visitors | Chats may cost up to `GGSKILLS_USER_DAILY_BUDGET_USD` per UTC day ($2 by default), priced per model, and up to `GGSKILLS_CHATS_PER_USER_PER_DAY` chats. | A daily-limit meter from 0 to 100% and when it resets. |
 | Admins | None. | Their own cost and tokens today, this month, and all time, by model. Also the whole site's spending: today against the daily cap, this month, all time, by model, and the top-spending visitors this month. |
 
 - **Who's an admin:** anyone who signs in with GitHub and either has a verified email on `GGSKILLS_ADMIN_EMAIL_DOMAIN` (`corridorplatforms.com`) or has a login listed in `GGSKILLS_ADMIN_GITHUB_LOGINS`, a JSON list such as `["octocat"]`. The list is for a GitHub app that isn't allowed to read emails. Both are checked on every sign-in.
-- **When the budget runs out:** new battles are refused. A battle already running stops at the gateway and is void, so neither side is blamed.
-- **Plan-billed battles:** battles billed to a visitor's own ChatGPT plan don't count against the budget.
-- **Site-wide ceiling:** `GGSKILLS_DAILY_SPEND_CEILING_USD` pauses all new battles once the whole site has spent that much in a day.
+- **When the budget runs out:** new chats are refused. A chat already running stops at the gateway and is void, so neither side is blamed.
+- **Plan-billed chats:** chats billed to a visitor's own ChatGPT plan don't count against the budget.
+- **Site-wide ceiling:** `GGSKILLS_DAILY_SPEND_CEILING_USD` pauses all new chats once the whole site has spent that much in a day.
 - **Runaway guard:** `GGSKILLS_PER_SIDE_TOKEN_CAP` stops any single side that runs away with tokens.
 
 ## Deploy
@@ -123,7 +136,7 @@ For a shared deployment:
 
 The local stack runs a single worker that uses the host's Docker socket. Sandboxes share one internal network with no internet access.
 
-Sign in with ChatGPT, which lets visitors run Codex battles on their own ChatGPT plan, is off by default. It needs OpenAI's approval first. See [Sign in with ChatGPT notes](docs/siwc-notes.md).
+Sign in with ChatGPT, which lets visitors run Codex chats on their own ChatGPT plan, is off by default. It needs OpenAI's approval first. See [Sign in with ChatGPT notes](docs/siwc-notes.md).
 
 ## Development
 

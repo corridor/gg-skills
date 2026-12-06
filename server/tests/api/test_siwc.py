@@ -4,7 +4,7 @@ import pytest
 
 from ggskills.db.models import ChatGPTConnection
 from ggskills.siwc.oauth import SIWCClient
-from tests.api.helpers import api_settings, battle_body, make_skill, user_by_login
+from tests.api.helpers import api_settings, chat_body, make_skill, user_by_login
 from tests.siwc.helpers import CLIENT_ID, TokenEndpoint, id_token, siwc_settings, token_response
 
 pytestmark = pytest.mark.docker
@@ -77,27 +77,27 @@ async def test_login_callback_connects_and_disconnects(make_api, db_session):
         assert (await client.get("/api/me")).json()["chatgpt_welcome_pending"] is False
 
 
-async def test_create_chatgpt_battle_rules(make_api, db_session):
+async def test_create_chatgpt_chat_rules(make_api, db_session):
     skill, _ = await make_skill(db_session)
-    codex = battle_body(skill.id, harness="codex", model=MODEL, billing="chatgpt")
+    codex = chat_body(skill.id, harness="codex", model=MODEL, billing="chatgpt")
     settings = enabled()
     endpoint = TokenEndpoint()
     api = make_api(settings=settings, siwc=SIWCClient(settings, transport=endpoint.transport))
     async with api.signed_in("alice") as client:
-        denied = await client.post("/api/battles", json=codex)
+        denied = await client.post("/api/chats", json=codex)
         assert (denied.status_code, denied.json()) == (400, {"error": "billing"})
 
         assert (await connect(client, endpoint)).status_code == 302
-        denied = await client.post("/api/battles", json=battle_body(skill.id, billing="chatgpt"))
+        denied = await client.post("/api/chats", json=chat_body(skill.id, billing="chatgpt"))
         assert (denied.status_code, denied.json()) == (400, {"error": "billing"})
-        created = await client.post("/api/battles", json=codex)
+        created = await client.post("/api/chats", json=codex)
         assert created.status_code == 201
         assert created.json()["billing"] == "chatgpt"
-        detail = await client.get(f"/api/battles/{created.json()['id']}")
+        detail = await client.get(f"/api/chats/{created.json()['id']}")
         assert detail.json()["billing"] == "chatgpt"
-        default = await client.post("/api/battles", json=battle_body(skill.id))
+        default = await client.post("/api/chats", json=chat_body(skill.id))
         assert default.json()["billing"] == "corridor"
 
     async with make_api(settings=api_settings(codex_models=[MODEL])).signed_in("alice") as client:
-        denied = await client.post("/api/battles", json=codex)
+        denied = await client.post("/api/chats", json=codex)
         assert (denied.status_code, denied.json()) == (400, {"error": "billing"})

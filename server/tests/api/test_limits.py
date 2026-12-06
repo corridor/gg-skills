@@ -7,18 +7,18 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from ggskills.api.auth import GitHubUser
-from ggskills.db.models import Battle
+from ggskills.db.models import Chat
 from ggskills.gateway.tokens import add_usage, hash_token, issue_token
-from tests.api.helpers import FakeGitHub, api_settings, battle_body, make_skill, user_by_login
+from tests.api.helpers import FakeGitHub, api_settings, chat_body, make_skill, user_by_login
 
 pytestmark = pytest.mark.docker
 
 
 async def spend(db_session, login: str, input_tokens: int) -> None:
-    """Gives `login` a battle that used `input_tokens` of Sonnet 5.5 ($2 per million)."""
+    """Gives `login` a chat that used `input_tokens` of Sonnet 5.5 ($2 per million)."""
     user = await user_by_login(db_session, login)
     skill, version = await make_skill(db_session)
-    battle = Battle(
+    chat = Chat(
         user_id=user.id,
         skill_version_id=version.id,
         harness="claude-code",
@@ -28,9 +28,9 @@ async def spend(db_session, login: str, input_tokens: int) -> None:
         skill_side="a",
         status="ready",
     )
-    db_session.add(battle)
+    db_session.add(chat)
     await db_session.flush()
-    token = await issue_token(db_session, battle.id, "a", ttl_s=60, token_cap=10**9)
+    token = await issue_token(db_session, chat.id, "a", ttl_s=60, token_cap=10**9)
     await add_usage(db_session, hash_token(token), input_tokens, 0)
 
 
@@ -45,7 +45,7 @@ async def test_visitor_sees_a_meter_and_is_stopped_at_the_budget(make_api, db_se
 
         await spend(db_session, "vic", 500_000)
         assert (await c.get("/api/me/usage")).json()["used"] == 1.0
-        r = await c.post("/api/battles", json=battle_body(skill.id))
+        r = await c.post("/api/chats", json=chat_body(skill.id))
         assert (r.status_code, r.json()) == (429, {"error": "daily_limit"})
 
 
@@ -61,7 +61,7 @@ async def test_admin_has_no_limit_and_sees_cost(make_api, db_session):
         assert usage["limited"] is False
         assert usage["today"]["cost_usd"] == pytest.approx(10.0)
         assert usage["by_model"][0]["model"] == "claude-sonnet-5-5"
-        assert (await c.post("/api/battles", json=battle_body(skill.id))).status_code == 201
+        assert (await c.post("/api/chats", json=chat_body(skill.id))).status_code == 201
 
 
 async def test_github_admin_needs_a_verified_corridor_email(make_api):
@@ -115,7 +115,7 @@ async def test_admin_sees_site_wide_spend_and_top_visitors(make_api, db_session)
             assert body[window]["input_tokens"] == 7_250_000
         assert [m["model"] for m in body["by_model"]] == ["claude-sonnet-5-5"]
         assert body["by_model"][0]["cost_usd"] == pytest.approx(14.5)
-        top = [(u["login"], u["battles"], u["cost_usd"]) for u in body["top_users"]]
+        top = [(u["login"], u["chats"], u["cost_usd"]) for u in body["top_users"]]
         assert top == [("ana", 1, pytest.approx(10.0)), ("vic", 2, pytest.approx(4.0)), ("wes", 1, pytest.approx(0.5))]
 
         usage = (await admin.get("/api/me/usage")).json()

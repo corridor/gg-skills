@@ -20,7 +20,7 @@ export function ConsentDialog({ busy, onAgree, onCancel }: Props) {
   return (
     <div className="scrim">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="consent-title">
-        <h2 id="consent-title">Before your first battle</h2>
+        <h2 id="consent-title">Before your first chat</h2>
         <p>{PUBLIC_NOTICE}</p>
         <div className="dialog-actions">
           <button type="button" className="btn-outlined" onClick={onCancel}>

@@ -14,7 +14,7 @@ from tests.api.helpers import (
     FakeModerator,
     MemoryFileStore,
     api_settings,
-    battle_body,
+    chat_body,
     make_skill,
 )
 from tests.gateway.helpers import shared_sessionmaker
@@ -76,18 +76,18 @@ async def test_dev_login_only_when_enabled(make_api):
 
 
 @pytest.mark.docker
-async def test_consent_required_before_battle(make_api, db_session):
+async def test_consent_required_before_chat(make_api, db_session):
     skill, _ = await make_skill(db_session)
     api = make_api()
     async with api.signed_in("bob", consent=False) as c:
-        r = await c.post("/api/battles", json=battle_body(skill.id))
+        r = await c.post("/api/chats", json=chat_body(skill.id))
         assert r.status_code == 403
         assert r.json() == {"error": "consent_required"}
         assert api.moderator.seen == []
         assert (await c.post("/api/me/consent")).status_code == 204
-        assert (await c.post("/api/battles", json=battle_body(skill.id))).status_code == 201
+        assert (await c.post("/api/chats", json=chat_body(skill.id))).status_code == 201
     async with api.client() as anon:
-        assert (await anon.post("/api/battles", json=battle_body(skill.id))).status_code == 401
+        assert (await anon.post("/api/chats", json=chat_body(skill.id))).status_code == 401
 
 
 @pytest.mark.docker

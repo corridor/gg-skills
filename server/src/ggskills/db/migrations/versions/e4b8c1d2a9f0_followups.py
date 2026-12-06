@@ -1,4 +1,4 @@
-"""follow-ups: battle_followups, battle_closures, battles.sandboxes_closed_at
+"""follow-ups: chat_followups, chat_closures, chats.sandboxes_closed_at
 
 Revision ID: e4b8c1d2a9f0
 Revises: d7e2a9c4f1b3
@@ -16,35 +16,35 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column('battles', sa.Column('sandboxes_closed_at', sa.DateTime(timezone=True), nullable=True))
+    op.add_column('chats', sa.Column('sandboxes_closed_at', sa.DateTime(timezone=True), nullable=True))
     op.create_table(
-        'battle_followups',
+        'chat_followups',
         sa.Column('id', sa.UUID(), nullable=False),
-        sa.Column('battle_id', sa.UUID(), nullable=False),
+        sa.Column('chat_id', sa.UUID(), nullable=False),
         sa.Column('turn', sa.Integer(), nullable=False),
         sa.Column('text', sa.Text(), nullable=False),
         sa.Column('status', sa.String(), server_default='queued', nullable=False),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.CheckConstraint("status IN ('queued', 'running', 'done')", name='battle_followups_status_check'),
-        sa.ForeignKeyConstraint(['battle_id'], ['battles.id'], ondelete='CASCADE'),
+        sa.CheckConstraint("status IN ('queued', 'running', 'done')", name='chat_followups_status_check'),
+        sa.ForeignKeyConstraint(['chat_id'], ['chats.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id'),
     )
-    op.create_index('ix_battle_followups_battle_id', 'battle_followups', ['battle_id'], unique=False)
+    op.create_index('ix_chat_followups_chat_id', 'chat_followups', ['chat_id'], unique=False)
     op.create_index(
-        'ix_battle_followups_status_created_at', 'battle_followups', ['status', 'created_at'], unique=False
+        'ix_chat_followups_status_created_at', 'chat_followups', ['status', 'created_at'], unique=False
     )
     op.create_table(
-        'battle_closures',
-        sa.Column('battle_id', sa.UUID(), nullable=False),
+        'chat_closures',
+        sa.Column('chat_id', sa.UUID(), nullable=False),
         sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.ForeignKeyConstraint(['battle_id'], ['battles.id'], ondelete='CASCADE'),
-        sa.PrimaryKeyConstraint('battle_id'),
+        sa.ForeignKeyConstraint(['chat_id'], ['chats.id'], ondelete='CASCADE'),
+        sa.PrimaryKeyConstraint('chat_id'),
     )
 
 
 def downgrade() -> None:
-    op.drop_table('battle_closures')
-    op.drop_index('ix_battle_followups_status_created_at', table_name='battle_followups')
-    op.drop_index('ix_battle_followups_battle_id', table_name='battle_followups')
-    op.drop_table('battle_followups')
-    op.drop_column('battles', 'sandboxes_closed_at')
+    op.drop_table('chat_closures')
+    op.drop_index('ix_chat_followups_status_created_at', table_name='chat_followups')
+    op.drop_index('ix_chat_followups_chat_id', table_name='chat_followups')
+    op.drop_table('chat_followups')
+    op.drop_column('chats', 'sandboxes_closed_at')

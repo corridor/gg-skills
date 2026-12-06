@@ -34,7 +34,7 @@ export function ChatGPTConnect({ connected, usingPlan, onToggle, disabled }: Pro
       ) : (
         <>
           <ChatGPTSignIn />
-          <span className="fine">Run Codex battles on your own ChatGPT plan.</span>
+          <span className="fine">Run Codex chats on your own ChatGPT plan.</span>
         </>
       )}
     </div>
@@ -78,7 +78,7 @@ export function ChatGPTWelcome({ onDismiss }: { onDismiss: () => void }) {
     >
       <h2 id="chatgpt-welcome-title">You're using your ChatGPT plan</h2>
       <p>
-        Eligible Codex battles use your ChatGPT plan. You can <a href={CHATGPT_USAGE_URL}>manage usage</a> in
+        Eligible Codex chats use your ChatGPT plan. You can <a href={CHATGPT_USAGE_URL}>manage usage</a> in
         ChatGPT settings.
       </p>
       {failed && (

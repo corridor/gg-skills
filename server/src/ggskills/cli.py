@@ -14,7 +14,7 @@ from ggskills.catalog.discover import discover_repos
 from ggskills.catalog.github import GitHub, get_token
 from ggskills.catalog.importer import backfill_categories, go_live, import_repos
 from ggskills.config import Settings
-from ggskills.db.models import Battle, Skill, SkillVersion
+from ggskills.db.models import Chat, Skill, SkillVersion
 from ggskills.db.session import make_engine, make_sessionmaker
 
 app = typer.Typer(no_args_is_help=True)
@@ -22,8 +22,8 @@ catalog = typer.Typer(no_args_is_help=True, help="Skill catalog commands.")
 app.add_typer(catalog, name="catalog")
 sandbox = typer.Typer(no_args_is_help=True, help="Sandbox commands.")
 app.add_typer(sandbox, name="sandbox")
-battle = typer.Typer(no_args_is_help=True, help="Battle admin commands.")
-app.add_typer(battle, name="battle")
+chat = typer.Typer(no_args_is_help=True, help="Chat admin commands.")
+app.add_typer(chat, name="chat")
 
 SEED_PATH = Path(__file__).resolve().parents[3] / "data" / "seed-skills.json"
 
@@ -44,16 +44,40 @@ def gateway_cmd(port: Annotated[int, typer.Option("--port")] = 8081) -> None:
     uvicorn.run(create_gateway_app(settings, sessionmaker), host="0.0.0.0", port=port)
 
 
+def _make_finder(settings: Settings, sessionmaker):
+    """The skill finder: Gemini with meaning search, plain meaning search with no Gemini key, or none at all when
+    the embedding model can't load (fastembed isn't installed on Intel macOS; run the API in Docker there)."""
+    import logging
+
+    import httpx
+
+    from ggskills.finder.agent import GeminiFinder, PlainSearchFinder
+    from ggskills.finder.embed import FastEmbedder
+    from ggskills.finder.index import SkillIndex
+
+    log = logging.getLogger("ggskills.api")
+    try:
+        embedder = FastEmbedder(cache_dir=settings.embedding_cache_dir)
+    except Exception as exc:  # ImportError, or the model download failed
+        log.warning("skill finder is off: the embedding model didn't load (%s)", exc)
+        return None
+    index = SkillIndex(sessionmaker, embedder)
+    if not settings.gemini_api_key:
+        log.warning("GGSKILLS_GEMINI_API_KEY is not set: the skill finder gives plain search results, without reasons")
+        return PlainSearchFinder(index)
+    return GeminiFinder(httpx.AsyncClient(), api_key=settings.gemini_api_key, model=settings.finder_model, index=index)
+
+
 @app.command("api")
 def api_cmd(port: Annotated[int, typer.Option("--port")] = 8080) -> None:
-    """Run the web API: sign-in, battles and their live stream, voting, file previews, catalog, leaderboard."""
+    """Run the web API: sign-in, chats and their live stream, voting, file previews, catalog, leaderboard."""
     import logging
 
     import uvicorn
 
     from ggskills.api.app import create_app
     from ggskills.api.auth import GitHubOAuthClient
-    from ggskills.battles.files import LocalFileStore
+    from ggskills.chats.files import LocalFileStore
     from ggskills.moderation import make_moderator
 
     logging.basicConfig(level=logging.INFO)
@@ -67,30 +91,32 @@ def api_cmd(port: Annotated[int, typer.Option("--port")] = 8080) -> None:
         settings.github_client_secret,
         redirect_uri=f"{settings.public_url.rstrip('/')}/auth/github/callback",
     )
+    sessionmaker = make_sessionmaker(make_engine(settings.database_url))
     api = create_app(
         settings,
-        make_sessionmaker(make_engine(settings.database_url)),
+        sessionmaker,
         moderator,
         LocalFileStore(Path(settings.files_dir)),
         github,
+        skill_finder=_make_finder(settings, sessionmaker),
     )
     # OAuth callback query strings contain short-lived authorization codes.
     uvicorn.run(api, host="0.0.0.0", port=port, access_log=not settings.siwc_enabled)
 
 
-@battle.command("hide")
-def battle_hide_cmd(battle_id: str) -> None:
-    """Hide a battle: its page, stream and files 404 for everyone but its owner, and it leaves the leaderboard."""
+@chat.command("hide")
+def chat_hide_cmd(chat_id: str) -> None:
+    """Hide a chat: its page, stream and files 404 for everyone but its owner, and it leaves the leaderboard."""
     try:
-        parsed = uuid.UUID(battle_id)
+        parsed = uuid.UUID(chat_id)
     except ValueError:
-        raise typer.BadParameter(f"not a battle id: {battle_id}") from None
+        raise typer.BadParameter(f"not a chat id: {chat_id}") from None
 
     async def run() -> bool:
         engine = make_engine(Settings().database_url)
         try:
             async with make_sessionmaker(engine)() as session:
-                row = await session.get(Battle, parsed)
+                row = await session.get(Chat, parsed)
                 if row is None:
                     return False
                 row.hidden = True
@@ -100,18 +126,18 @@ def battle_hide_cmd(battle_id: str) -> None:
             await engine.dispose()
 
     if not asyncio.run(run()):
-        raise typer.BadParameter(f"no such battle: {battle_id}")
-    typer.echo(f"hidden {battle_id}")
+        raise typer.BadParameter(f"no such chat: {chat_id}")
+    typer.echo(f"hidden {chat_id}")
 
 
 @app.command("worker")
 def worker_cmd() -> None:
-    """Run the battle worker: claims queued battles and runs them, within the concurrency and spend limits."""
+    """Run the chat worker: claims queued chats and runs them, within the concurrency and spend limits."""
     import logging
     import signal
 
-    from ggskills.battles.files import LocalFileStore
-    from ggskills.battles.runner import RunnerDeps, SandboxRegistry
+    from ggskills.chats.files import LocalFileStore
+    from ggskills.chats.runner import RunnerDeps, SandboxRegistry
     from ggskills.harness.registry import harnesses
     from ggskills.sandbox.docker import DockerSandboxProvider
     from ggskills.worker import worker_loop
@@ -221,6 +247,23 @@ def categorize_cmd(all_skills: Annotated[bool, typer.Option("--all", help="Redo 
         async with _sessionmaker()() as session:
             updated = await backfill_categories(session, tag, all_skills=all_skills)
         typer.echo(f"categorised={updated}")
+
+    asyncio.run(run())
+
+
+@catalog.command("embed")
+def embed_cmd() -> None:
+    """Embed listed skills for the skill finder: new ones and changed ones. Run after import or categorize."""
+    from ggskills.finder.embed import FastEmbedder, embed_catalog
+
+    settings = Settings()
+    embedder = FastEmbedder(cache_dir=settings.embedding_cache_dir)
+
+    async def run() -> None:
+        async with _sessionmaker()() as session:
+            embedded = await embed_catalog(session, embedder)
+            await session.commit()
+        typer.echo(f"embedded={embedded}")
 
     asyncio.run(run())
 

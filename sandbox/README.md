@@ -1,6 +1,6 @@
 # Sandbox image
 
-`docker build -t ggskills-sandbox:dev sandbox/` builds the image both battle sides run in.
+`docker build -t ggskills-sandbox:dev sandbox/` builds the image both sides of a chat run in.
 Create the network once with `uv run ggskills sandbox setup` (run from `server/`).
 
 ## Isolation of the local Docker provider
@@ -14,4 +14,4 @@ Create the network once with `uv run ggskills sandbox setup` (run from `server/`
 ## Gemini CLI
 
 The pinned Gemini CLI runs in headless JSONL mode. Its loopback relay streams requests to the model gateway so the
-sandbox receives only a battle token. Set `GGSKILLS_GEMINI_API_KEY` in the project's root `.env` for the gateway.
+sandbox receives only a chat token. Set `GGSKILLS_GEMINI_API_KEY` in the project's root `.env` for the gateway.

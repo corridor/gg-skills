@@ -9,7 +9,7 @@ from sqlalchemy import case, func, or_, select
 from ggskills.api.auth import Sessionmaker
 from ggskills.catalog.categorize import CATEGORIES
 from ggskills.catalog.github import source_url
-from ggskills.db.models import Battle, Skill, SkillVersion
+from ggskills.db.models import Chat, Skill, SkillVersion
 from ggskills.harness.base import Harness
 from ggskills.scoring import RANK_MIN_RESULTS, score, verdict
 
@@ -70,6 +70,7 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness], *, siwc
                 "category": s.category,
                 "description": s.description,
                 "example_tasks": s.example_tasks,
+                "stars": s.stars,
                 "source_url": source_url(s.repo, s.path, sha),
             }
             for s, sha in rows
@@ -96,19 +97,19 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness], *, siwc
                 Skill.repo,
                 Skill.path,
                 func.count(),
-                func.count().filter(Battle.result == "skill"),
-                func.count().filter(Battle.result.in_(("tie", "bad"))),
+                func.count().filter(Chat.result == "skill"),
+                func.count().filter(Chat.result.in_(("tie", "bad"))),
             )
-            .select_from(Battle)
-            .join(SkillVersion, SkillVersion.id == Battle.skill_version_id)
+            .select_from(Chat)
+            .join(SkillVersion, SkillVersion.id == Chat.skill_version_id)
             .join(Skill, Skill.id == SkillVersion.skill_id)
-            .where(Battle.counted.is_(True), Battle.hidden.is_(False), Battle.status.in_(SCORED_STATUSES))
+            .where(Chat.counted.is_(True), Chat.hidden.is_(False), Chat.status.in_(SCORED_STATUSES))
             .group_by(Skill.id, Skill.name, Skill.repo, Skill.path)
         )
         if harness:
-            query = query.where(Battle.harness == harness)
+            query = query.where(Chat.harness == harness)
         if model:
-            query = query.where(Battle.model == model)
+            query = query.where(Chat.model == model)
         async with sessionmaker() as session:
             rows = (await session.execute(query)).all()
 

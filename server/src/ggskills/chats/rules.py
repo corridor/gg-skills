@@ -1,4 +1,4 @@
-"""Pure battle rules: no I/O, no database access."""
+"""Pure chat rules: no I/O, no database access."""
 
 import re
 from collections.abc import Mapping, Sequence
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from ggskills.db.models import BattleEvent
+from ggskills.db.models import ChatEvent
 
 Side = Literal["a", "b"]
 Vote = Literal["a", "b", "tie", "bad"]
@@ -79,11 +79,11 @@ def mask_skill(value: Any, pattern: re.Pattern[str] | None) -> Any:
     return value
 
 
-def visible_events(rows: Sequence[BattleEvent], *, revealed: bool) -> list[BattleEvent]:
+def visible_events(rows: Sequence[ChatEvent], *, revealed: bool) -> list[ChatEvent]:
     return [r for r in rows if r.kind != "init" and (revealed or not r.hidden_before_vote)]
 
 
-def name_leaked(rows: Sequence[BattleEvent], skill_name: str, files: Mapping[str, bytes] | None = None) -> bool:
+def name_leaked(rows: Sequence[ChatEvent], skill_name: str, files: Mapping[str, bytes] | None = None) -> bool:
     """Whether the skill's name appears in anything the visitor sees before voting.
 
     That is: visible text (whole and streamed), tool-call summaries, inputs and outputs, plus the paths and UTF-8

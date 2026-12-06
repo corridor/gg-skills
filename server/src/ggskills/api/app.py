@@ -5,10 +5,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
-from ggskills.api import auth, battles, catalog, siwc
+from ggskills.api import auth, catalog, chats, finder, siwc
 from ggskills.api.auth import GitHubOAuth, Sessionmaker
-from ggskills.battles.files import FileStore
+from ggskills.chats.files import FileStore
 from ggskills.config import Settings
+from ggskills.finder.agent import SkillFinder
 from ggskills.harness.registry import harnesses
 from ggskills.moderation import Moderator
 from ggskills.siwc.oauth import SIWCClient
@@ -25,6 +26,7 @@ def create_app(
     github_oauth: GitHubOAuth,
     *,
     siwc_client: SIWCClient | None = None,
+    skill_finder: SkillFinder | None = None,
 ) -> FastAPI:
     if len(settings.secret_key) < MIN_SECRET_KEY_CHARS:
         raise ValueError(
@@ -50,5 +52,6 @@ def create_app(
     app.include_router(auth.router(settings, sessionmaker, github_oauth))
     app.include_router(siwc.router(settings, sessionmaker, siwc_client or SIWCClient(settings)))
     app.include_router(catalog.router(sessionmaker, registry, siwc_enabled=settings.siwc_enabled))
-    app.include_router(battles.router(settings, sessionmaker, moderator, files, registry))
+    app.include_router(finder.router(settings, sessionmaker, skill_finder))
+    app.include_router(chats.router(settings, sessionmaker, moderator, files, registry))
     return app

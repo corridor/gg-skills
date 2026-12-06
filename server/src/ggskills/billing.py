@@ -1,4 +1,4 @@
-"""What battles cost: model prices, spend over a window, and each visitor's daily budget."""
+"""What chats cost: model prices, spend over a window, and each visitor's daily budget."""
 
 import logging
 import uuid
@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ggskills.config import Settings
-from ggskills.db.models import Battle, GatewayToken, User
+from ggskills.db.models import Chat, FinderCall, GatewayToken, User
 
 log = logging.getLogger(__name__)
 
@@ -74,24 +74,24 @@ async def spend_by_model(
     since: datetime | None = None,
     user_id: uuid.UUID | None = None,
 ) -> dict[str, Spend]:
-    """Model spend of Corridor-billed battles (created since `since`, by `user_id`), from the gateway's metered tokens.
+    """Model spend of Corridor-billed chats (created since `since`, by `user_id`), from the gateway's metered tokens.
 
-    Battles billed to a visitor's own ChatGPT plan cost Corridor nothing and aren't counted."""
+    Chats billed to a visitor's own ChatGPT plan cost Corridor nothing and aren't counted."""
     query = (
         select(
-            Battle.model_id,
+            Chat.model_id,
             func.coalesce(func.sum(GatewayToken.input_tokens), 0),
             func.coalesce(func.sum(GatewayToken.cache_read_tokens), 0),
             func.coalesce(func.sum(GatewayToken.output_tokens), 0),
         )
-        .join(GatewayToken, GatewayToken.battle_id == Battle.id)
-        .where(Battle.billing == "corridor")
-        .group_by(Battle.model_id)
+        .join(GatewayToken, GatewayToken.chat_id == Chat.id)
+        .where(Chat.billing == "corridor")
+        .group_by(Chat.model_id)
     )
     if since is not None:
-        query = query.where(Battle.created_at >= since)
+        query = query.where(Chat.created_at >= since)
     if user_id is not None:
-        query = query.where(Battle.user_id == user_id)
+        query = query.where(Chat.user_id == user_id)
     table = prices(settings)
     return {
         model_id: _priced(model_id, tokens_in, cache_read, tokens_out, table)
@@ -112,36 +112,36 @@ def _priced(
 @dataclass
 class UserSpend:
     login: str
-    battles: int
+    chats: int
     spend: Spend
 
 
 async def spend_by_user(
     session: AsyncSession, settings: Settings | None, *, since: datetime | None = None, limit: int = 10
 ) -> list[UserSpend]:
-    """The visitors whose Corridor-billed battles cost the most since `since`, most first."""
+    """The visitors whose Corridor-billed chats cost the most since `since`, most first."""
     query = (
         select(
-            Battle.user_id,
+            Chat.user_id,
             User.login,
-            Battle.model_id,
-            func.count(func.distinct(Battle.id)),
+            Chat.model_id,
+            func.count(func.distinct(Chat.id)),
             func.coalesce(func.sum(GatewayToken.input_tokens), 0),
             func.coalesce(func.sum(GatewayToken.cache_read_tokens), 0),
             func.coalesce(func.sum(GatewayToken.output_tokens), 0),
         )
-        .join(GatewayToken, GatewayToken.battle_id == Battle.id)
-        .join(User, User.id == Battle.user_id)
-        .where(Battle.billing == "corridor")
-        .group_by(Battle.user_id, User.login, Battle.model_id)
+        .join(GatewayToken, GatewayToken.chat_id == Chat.id)
+        .join(User, User.id == Chat.user_id)
+        .where(Chat.billing == "corridor")
+        .group_by(Chat.user_id, User.login, Chat.model_id)
     )
     if since is not None:
-        query = query.where(Battle.created_at >= since)
+        query = query.where(Chat.created_at >= since)
     table = prices(settings)
     by_user: dict[uuid.UUID, UserSpend] = {}
-    for user_id, login, model_id, battles, tokens_in, cache_read, tokens_out in (await session.execute(query)).all():
+    for user_id, login, model_id, chats, tokens_in, cache_read, tokens_out in (await session.execute(query)).all():
         row = by_user.setdefault(user_id, UserSpend(login, 0, Spend()))
-        row.battles += int(battles)  # a battle runs one model, so its count isn't split across rows
+        row.chats += int(chats)  # a chat runs one model, so its count isn't split across rows
         row.spend.add(_priced(model_id, tokens_in, cache_read, tokens_out, table))
     return sorted(by_user.values(), key=lambda u: -u.spend.cost_usd)[:limit]
 
@@ -179,3 +179,21 @@ async def usage_fraction(session: AsyncSession, settings: Settings, user: User) 
 
 def resets_at(now: datetime | None = None) -> datetime:
     return midnight_utc(now) + timedelta(days=1)
+
+
+async def finder_spend(session: AsyncSession, settings: Settings | None, *, since: datetime | None = None) -> Spend:
+    """What the skill finder's model calls cost Corridor since `since`."""
+    query = select(
+        FinderCall.model,
+        func.coalesce(func.sum(FinderCall.input_tokens), 0),
+        func.coalesce(func.sum(FinderCall.cache_read_tokens), 0),
+        func.coalesce(func.sum(FinderCall.output_tokens), 0),
+    ).group_by(FinderCall.model)
+    if since is not None:
+        query = query.where(FinderCall.created_at >= since)
+    table = prices(settings)
+    out = Spend()
+    for model, tokens_in, cache_read, tokens_out in (await session.execute(query)).all():
+        if model:  # a plain-search fallback asked no model
+            out.add(_priced(model, tokens_in, cache_read, tokens_out, table))
+    return out

@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FileCanvas, withBase } from "./FileCanvas";
 
-const base = { battleId: "b1", side: "a", onSelect: () => {}, onClose: () => {} } as const;
+const base = { chatId: "b1", side: "a", onSelect: () => {}, onClose: () => {} } as const;
 
 afterEach(() => vi.unstubAllGlobals());
 

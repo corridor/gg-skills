@@ -1,4 +1,4 @@
-"""Battles: start one, read it, stream it, vote on it, preview its files, and list the visitor's own."""
+"""Chats: start one, read it, stream it, vote on it, preview its files, and list the visitor's own."""
 
 import asyncio
 import hashlib
@@ -23,17 +23,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette import EventSourceResponse, ServerSentEvent
 
 from ggskills.api.auth import Sessionmaker, current_user, error_response
-from ggskills.battles.files import FileStore
-from ggskills.battles.rules import Side, is_counted, mask_skill, result_from_vote, skill_name_pattern, visible_events
 from ggskills.billing import over_budget, unlimited
 from ggskills.catalog.github import source_url
+from ggskills.chats.files import FileStore
+from ggskills.chats.rules import Side, is_counted, mask_skill, result_from_vote, skill_name_pattern, visible_events
 from ggskills.config import Settings
 from ggskills.db.models import (
-    Battle,
-    BattleClosure,
-    BattleEvent,
-    BattleFile,
-    BattleFollowup,
+    Chat,
+    ChatClosure,
+    ChatEvent,
+    ChatFile,
+    ChatFollowup,
     ModerationAttempt,
     Skill,
     SkillVersion,
@@ -47,13 +47,13 @@ from ggskills.worker import paused, queue_position
 log = logging.getLogger(__name__)
 
 SIDES: tuple[Side, Side] = ("a", "b")
-# Statuses in which the battle is public (unless hidden) and every event is shown.
+# Statuses in which the chat is public (unless hidden) and every event is shown.
 REVEALED = ("voted", "auto")
-# Statuses a battle never leaves; the stream closes once it has sent one.
+# Statuses a chat never leaves; the stream closes once it has sent one.
 FINAL = ("voted", "void", "auto")
 MAX_TASK_CHARS = 4000
 POLL_S = 0.5
-MY_BATTLES_LIMIT = 30
+MY_CHATS_LIMIT = 30
 TITLE_CHARS = 60
 FILE_CSP = "sandbox allow-scripts"
 TEXT_MEDIA_TYPES = {"application/json", "application/javascript", "application/xml"}
@@ -64,11 +64,11 @@ NO_STORE = {"Cache-Control": "private, no-store"}
 PREVIEW_TTL_S = 12 * 3600
 # Module scripts are fetched in CORS mode; .mjs is missing from some mimetypes tables.
 mimetypes.add_type("text/javascript", ".mjs")
-# Far more events than any battle has; a larger Last-Event-ID is treated as no Last-Event-ID.
+# Far more events than any chat has; a larger Last-Event-ID is treated as no Last-Event-ID.
 MAX_LAST_EVENT_ID = 1_000_000
 
 
-class NewBattle(BaseModel):
+class NewChat(BaseModel):
     skill_id: uuid.UUID
     harness: str
     model: str
@@ -97,37 +97,37 @@ def outcome_sentence(result: str | None, skill_name: str) -> str | None:
     return None
 
 
-def _preview_sig(secret: str, battle_id: uuid.UUID, side: str, expires: int) -> str:
-    message = f"preview|{battle_id}|{side}|{expires}".encode()
+def _preview_sig(secret: str, chat_id: uuid.UUID, side: str, expires: int) -> str:
+    message = f"preview|{chat_id}|{side}|{expires}".encode()
     return hmac.new(secret.encode(), message, hashlib.sha256).hexdigest()[:32]
 
 
-def preview_key(secret: str, battle_id: uuid.UUID, side: str, now: datetime) -> str:
+def preview_key(secret: str, chat_id: uuid.UUID, side: str, now: datetime) -> str:
     expires = int(now.timestamp()) + PREVIEW_TTL_S
-    return f"{expires}-{_preview_sig(secret, battle_id, side, expires)}"
+    return f"{expires}-{_preview_sig(secret, chat_id, side, expires)}"
 
 
-def preview_key_valid(secret: str, battle_id: uuid.UUID, side: str, key: str, now: datetime) -> bool:
+def preview_key_valid(secret: str, chat_id: uuid.UUID, side: str, key: str, now: datetime) -> bool:
     expires_raw, _, sig = key.partition("-")
     if not expires_raw.isdigit() or int(expires_raw) < now.timestamp():
         return False
-    return hmac.compare_digest(sig, _preview_sig(secret, battle_id, side, int(expires_raw)))
+    return hmac.compare_digest(sig, _preview_sig(secret, chat_id, side, int(expires_raw)))
 
 
-def readable(battle: Battle, user_id: uuid.UUID | None) -> bool:
-    """The owner can always read a battle; anyone can once it is revealed, unless an admin hid it."""
-    return battle.user_id == user_id or (battle.status in REVEALED and not battle.hidden)
+def readable(chat: Chat, user_id: uuid.UUID | None) -> bool:
+    """The owner can always read a chat; anyone can once it is revealed, unless an admin hid it."""
+    return chat.user_id == user_id or (chat.status in REVEALED and not chat.hidden)
 
 
-def event_json(row: BattleEvent, position: int, mask: re.Pattern[str] | None = None) -> dict[str, Any]:
-    """An event as the API shows it. Its id is its 1-based position among the battle's visible events, never
-    BattleEvent.id: those ids are global and contiguous per write, so the gaps hidden events leave in them would
+def event_json(row: ChatEvent, position: int, mask: re.Pattern[str] | None = None) -> dict[str, Any]:
+    """An event as the API shows it. Its id is its 1-based position among the chat's visible events, never
+    ChatEvent.id: those ids are global and contiguous per write, so the gaps hidden events leave in them would
     show which side has the skill. Before the vote, `mask` replaces the skill's name in what the agents wrote."""
     payload = mask_skill(row.payload, mask)
     return {"id": position, "side": row.side, "turn": row.turn, "kind": row.kind, "payload": payload}
 
 
-def numbered(rows: Sequence[BattleEvent], *, revealed: bool, skill_name: str) -> list[dict[str, Any]]:
+def numbered(rows: Sequence[ChatEvent], *, revealed: bool, skill_name: str) -> list[dict[str, Any]]:
     mask = None if revealed else skill_name_pattern(skill_name)
     return [event_json(row, n, mask) for n, row in enumerate(visible_events(rows, revealed=revealed), start=1)]
 
@@ -148,13 +148,13 @@ def _last_event_id(raw: str | None) -> int:
     return value if value <= MAX_LAST_EVENT_ID else 0
 
 
-def _open_for_follow_up(battle: Battle, settings: Settings) -> str | None:
-    """None if the battle can take a follow-up now, else the 409 error code saying why not."""
-    if battle.status != "ready" or battle.vote is not None:
+def _open_for_follow_up(chat: Chat, settings: Settings) -> str | None:
+    """None if the chat can take a follow-up now, else the 409 error code saying why not."""
+    if chat.status != "ready" or chat.vote is not None:
         return "not_ready"
-    if battle.turn >= settings.max_turns:
+    if chat.turn >= settings.max_turns:
         return "max_turns"
-    if battle.sandboxes_closed_at is not None:
+    if chat.sandboxes_closed_at is not None:
         return "follow_up_closed"
     return None
 
@@ -172,57 +172,55 @@ def router(
 ) -> APIRouter:
     r = APIRouter()
 
-    async def battle_json(session: AsyncSession, battle: Battle, user: User | None) -> dict[str, Any]:
-        version = await session.get_one(SkillVersion, battle.skill_version_id)
+    async def chat_json(session: AsyncSession, chat: Chat, user: User | None) -> dict[str, Any]:
+        version = await session.get_one(SkillVersion, chat.skill_version_id)
         skill = await session.get_one(Skill, version.skill_id)
-        revealed = battle.status in REVEALED
+        revealed = chat.status in REVEALED
         now = datetime.now(UTC)
         rows = (
-            await session.scalars(
-                select(BattleEvent).where(BattleEvent.battle_id == battle.id).order_by(BattleEvent.id)
-            )
+            await session.scalars(select(ChatEvent).where(ChatEvent.chat_id == chat.id).order_by(ChatEvent.id))
         ).all()
         made = (
-            await session.scalars(select(BattleFile).where(BattleFile.battle_id == battle.id).order_by(BattleFile.path))
+            await session.scalars(select(ChatFile).where(ChatFile.chat_id == chat.id).order_by(ChatFile.path))
         ).all()
-        is_owner = user is not None and user.id == battle.user_id
-        failure = battle.failure or {}
+        is_owner = user is not None and user.id == chat.user_id
+        failure = chat.failure or {}
         failure_side = failure.get("side")
-        harness = harnesses.get(battle.harness)
+        harness = harnesses.get(chat.harness)
         return {
-            "id": str(battle.id),
-            "status": battle.status,
-            "queue_position": await queue_position(session, battle.id) if battle.status == "queued" else 0,
+            "id": str(chat.id),
+            "status": chat.status,
+            "queue_position": await queue_position(session, chat.id) if chat.status == "queued" else 0,
             "skill": {
                 "id": str(skill.id),
                 "name": skill.name,
                 "repo": skill.repo,
                 "source_url": source_url(skill.repo, skill.path, version.commit_sha),
             },
-            "harness": battle.harness,
-            "harness_label": harness.label if harness is not None else battle.harness,
-            "model": battle.model,
-            "billing": battle.billing,
-            "task": battle.task,
-            "turn": battle.turn,
+            "harness": chat.harness,
+            "harness_label": harness.label if harness is not None else chat.harness,
+            "model": chat.model,
+            "billing": chat.billing,
+            "task": chat.task,
+            "turn": chat.turn,
             "max_turns": settings.max_turns,
             "is_owner": is_owner,
-            "can_vote": is_owner and battle.status == "ready" and battle.vote is None,
-            "can_follow_up": is_owner and _open_for_follow_up(battle, settings) is None,
+            "can_vote": is_owner and chat.status == "ready" and chat.vote is None,
+            "can_follow_up": is_owner and _open_for_follow_up(chat, settings) is None,
             "events": numbered(rows, revealed=revealed, skill_name=skill.name),
             "files": {side: [f.path for f in made if f.side == side] for side in SIDES},
             "preview": {
-                side: f"/api/preview/{battle.id}/{side}/{preview_key(settings.secret_key, battle.id, side, now)}"
+                side: f"/api/preview/{chat.id}/{side}/{preview_key(settings.secret_key, chat.id, side, now)}"
                 for side in SIDES
             },
             "failure_side": failure_side if failure_side in SIDES else None,
             "failure_reason": failure.get("reason"),
-            "vote": battle.vote,
+            "vote": chat.vote,
             "reveal": (
                 {
-                    "skill_side": battle.skill_side,
-                    "skill_loaded": battle.skill_loaded,
-                    "outcome": outcome_sentence(battle.result, skill.name),
+                    "skill_side": chat.skill_side,
+                    "skill_loaded": chat.skill_loaded,
+                    "outcome": outcome_sentence(chat.result, skill.name),
                 }
                 if revealed
                 else None
@@ -232,7 +230,7 @@ def router(
     async def started_today(session: AsyncSession, user_id: uuid.UUID) -> int:
         since = datetime.now(UTC) - timedelta(days=1)
         count = await session.scalar(
-            select(func.count()).select_from(Battle).where(Battle.user_id == user_id, Battle.created_at > since)
+            select(func.count()).select_from(Chat).where(Chat.user_id == user_id, Chat.created_at > since)
         )
         return int(count or 0)
 
@@ -246,10 +244,10 @@ def router(
         return int(count or 0)
 
     async def at_daily_limit(session: AsyncSession, user: User) -> bool:
-        """A visitor's battles per day and their daily budget; admins have neither."""
+        """A visitor's chats per day and their daily budget; admins have neither."""
         if unlimited(user):
             return False
-        return await started_today(session, user.id) >= settings.battles_per_user_per_day or await over_budget(
+        return await started_today(session, user.id) >= settings.chats_per_user_per_day or await over_budget(
             session, settings, user
         )
 
@@ -274,8 +272,8 @@ def router(
             return error_response(422, "moderation", reason=verdict.reason)
         return attempt
 
-    @r.post("/api/battles")
-    async def create_battle(request: Request, body: NewBattle) -> Response:
+    @r.post("/api/chats")
+    async def create_chat(request: Request, body: NewChat) -> Response:
         async with sessionmaker() as session:
             user = await current_user(request, session)
             if user is None:
@@ -321,7 +319,7 @@ def router(
             if await at_daily_limit(session, user):
                 await session.commit()  # keeps the attempt's verdict
                 return error_response(429, "daily_limit")
-            battle = Battle(
+            chat = Chat(
                 user_id=user.id,
                 skill_version_id=version.id,
                 harness=harness.id,
@@ -332,75 +330,75 @@ def router(
                 skill_side=secrets.choice(["a", "b"]),
                 status="queued",
             )
-            session.add(battle)
+            session.add(chat)
             await session.commit()
-            return JSONResponse({"id": str(battle.id), "billing": battle.billing}, status_code=201)
+            return JSONResponse({"id": str(chat.id), "billing": chat.billing}, status_code=201)
 
-    @r.get("/api/battles/{battle_id}")
-    async def get_battle(request: Request, battle_id: str) -> Response:
-        parsed = _parse_id(battle_id)
+    @r.get("/api/chats/{chat_id}")
+    async def get_chat(request: Request, chat_id: str) -> Response:
+        parsed = _parse_id(chat_id)
         if parsed is None:
             return _not_found()
         async with sessionmaker() as session:
             user = await current_user(request, session)
-            battle = await session.get(Battle, parsed, populate_existing=True)
-            if battle is None or not readable(battle, user.id if user else None):
+            chat = await session.get(Chat, parsed, populate_existing=True)
+            if chat is None or not readable(chat, user.id if user else None):
                 return _not_found()
-            return JSONResponse(await battle_json(session, battle, user), headers=NO_STORE)
+            return JSONResponse(await chat_json(session, chat, user), headers=NO_STORE)
 
-    @r.post("/api/battles/{battle_id}/vote")
-    async def vote(request: Request, battle_id: str, body: VoteBody) -> Response:
-        parsed = _parse_id(battle_id)
+    @r.post("/api/chats/{chat_id}/vote")
+    async def vote(request: Request, chat_id: str, body: VoteBody) -> Response:
+        parsed = _parse_id(chat_id)
         async with sessionmaker() as session:
             user = await current_user(request, session)
             if user is None:
                 return error_response(401, "login_required")
             if parsed is None:
                 return _not_found()
-            battle = await session.get(Battle, parsed, with_for_update=True, populate_existing=True)
-            if battle is None:
+            chat = await session.get(Chat, parsed, with_for_update=True, populate_existing=True)
+            if chat is None:
                 return _not_found()
-            if battle.user_id != user.id:
+            if chat.user_id != user.id:
                 return error_response(403, "not_owner")
-            if battle.status != "ready" or battle.vote is not None:
+            if chat.status != "ready" or chat.vote is not None:
                 return error_response(409, "not_votable")
-            version = await session.get_one(SkillVersion, battle.skill_version_id)
+            version = await session.get_one(SkillVersion, chat.skill_version_id)
             skill = await session.get_one(Skill, version.skill_id)
-            battle.vote = body.choice
-            battle.result = result_from_vote(body.choice, cast(Side, battle.skill_side))
-            battle.result_source = "vote"
-            battle.counted = is_counted(
-                skill_loaded=battle.skill_loaded,
+            chat.vote = body.choice
+            chat.result = result_from_vote(body.choice, cast(Side, chat.skill_side))
+            chat.result_source = "vote"
+            chat.counted = is_counted(
+                skill_loaded=chat.skill_loaded,
                 voter_github_created_at=user.github_created_at,
                 voter_login=user.login,
                 skill_repo=skill.repo,
                 now=datetime.now(UTC),
             )
-            battle.status = "voted"
-            # the battle is over: ask the worker holding its sandboxes to shut them down
-            await session.merge(BattleClosure(battle_id=battle.id))
+            chat.status = "voted"
+            # the chat is over: ask the worker holding its sandboxes to shut them down
+            await session.merge(ChatClosure(chat_id=chat.id))
             await session.commit()
-            return JSONResponse(await battle_json(session, battle, user), headers=NO_STORE)
+            return JSONResponse(await chat_json(session, chat, user), headers=NO_STORE)
 
-    @r.post("/api/battles/{battle_id}/messages")
-    async def follow_up(request: Request, battle_id: str, body: FollowUpBody) -> Response:
-        """Sends the same follow-up message to both sides; the worker runs it like a battle."""
-        parsed = _parse_id(battle_id)
+    @r.post("/api/chats/{chat_id}/messages")
+    async def follow_up(request: Request, chat_id: str, body: FollowUpBody) -> Response:
+        """Sends the same follow-up message to both sides; the worker runs it like a chat."""
+        parsed = _parse_id(chat_id)
         async with sessionmaker() as session:
             user = await current_user(request, session)
             if user is None:
                 return error_response(401, "login_required")
             if parsed is None:
                 return _not_found()
-            battle = await session.get(Battle, parsed, populate_existing=True)
-            if battle is None:
+            chat = await session.get(Chat, parsed, populate_existing=True)
+            if chat is None:
                 return _not_found()
-            if battle.user_id != user.id:
+            if chat.user_id != user.id:
                 return error_response(403, "not_owner")
             text = body.text.strip()
             if not text or len(text) > MAX_TASK_CHARS:
                 return error_response(400, "invalid_message")
-            closed = _open_for_follow_up(battle, settings)
+            closed = _open_for_follow_up(chat, settings)
             if closed is not None:
                 return error_response(409, closed)
             if await over_budget(session, settings, user):
@@ -413,61 +411,61 @@ def router(
                 return attempt
             attempt.allowed = True
 
-            # Lock the battle and check again: a vote or another follow-up may have landed during moderation.
-            battle = await session.get(Battle, parsed, with_for_update=True, populate_existing=True)
-            closed = _open_for_follow_up(battle, settings) if battle is not None else "not_ready"
-            if battle is None or closed is not None:
+            # Lock the chat and check again: a vote or another follow-up may have landed during moderation.
+            chat = await session.get(Chat, parsed, with_for_update=True, populate_existing=True)
+            closed = _open_for_follow_up(chat, settings) if chat is not None else "not_ready"
+            if chat is None or closed is not None:
                 await session.commit()  # keeps the attempt's verdict
                 return error_response(409, closed or "not_ready")
-            battle.turn += 1
-            battle.status = "running"
-            session.add(BattleFollowup(battle_id=battle.id, turn=battle.turn, text=text))
+            chat.turn += 1
+            chat.status = "running"
+            session.add(ChatFollowup(chat_id=chat.id, turn=chat.turn, text=text))
             await session.commit()
-            return JSONResponse({"turn": battle.turn}, status_code=202)
+            return JSONResponse({"turn": chat.turn}, status_code=202)
 
     async def follow(
-        battle_id: uuid.UUID, user_id: uuid.UUID | None, resume_after: int
+        chat_id: uuid.UUID, user_id: uuid.UUID | None, resume_after: int
     ) -> AsyncIterator[ServerSentEvent]:
-        """Polls the battle and relays what the visitor may see; ends after a final status or if access is lost.
+        """Polls the chat and relays what the visitor may see; ends after a final status or if access is lost.
 
         Each event's SSE id is its position among visible events, as in GET, and the stream sends those after
         position `resume_after`. Which events count as visible is fixed when the stream opens: if the vote
         reveals hidden events while it is open, they aren't sent (the stream closes at that final status and the
-        page refetches the battle), so positions already sent never shift.
+        page refetches the chat), so positions already sent never shift.
         """
         last_status: dict[str, Any] | None = None
         revealed: bool | None = None
         mask: re.Pattern[str] | None = None
-        seen_row = 0  # internal cursor over BattleEvent.id; never sent
+        seen_row = 0  # internal cursor over ChatEvent.id; never sent
         position = 0
         while True:
             async with sessionmaker() as session:
                 # Status before events: an event committed before a status change is then always sent with it.
-                battle = await session.get(Battle, battle_id, populate_existing=True)
-                if battle is None or not readable(battle, user_id):
+                chat = await session.get(Chat, chat_id, populate_existing=True)
+                if chat is None or not readable(chat, user_id):
                     return
                 if revealed is None:
-                    revealed = battle.status in REVEALED
+                    revealed = chat.status in REVEALED
                     if not revealed:
-                        version = await session.get_one(SkillVersion, battle.skill_version_id)
+                        version = await session.get_one(SkillVersion, chat.skill_version_id)
                         skill = await session.get_one(Skill, version.skill_id)
                         mask = skill_name_pattern(skill.name)
                 status = {
-                    "status": battle.status,
-                    "queue_position": await queue_position(session, battle_id) if battle.status == "queued" else 0,
+                    "status": chat.status,
+                    "queue_position": await queue_position(session, chat_id) if chat.status == "queued" else 0,
                 }
                 rows = (
                     await session.scalars(
-                        select(BattleEvent)
-                        .where(BattleEvent.battle_id == battle_id, BattleEvent.id > seen_row)
-                        .order_by(BattleEvent.id)
+                        select(ChatEvent)
+                        .where(ChatEvent.chat_id == chat_id, ChatEvent.id > seen_row)
+                        .order_by(ChatEvent.id)
                     )
                 ).all()
             for row in visible_events(rows, revealed=revealed):
                 position += 1
                 if position > resume_after:
                     data = json.dumps(event_json(row, position, mask))
-                    yield ServerSentEvent(event="battle", id=str(position), data=data)
+                    yield ServerSentEvent(event="chat", id=str(position), data=data)
             if rows:
                 seen_row = rows[-1].id
             if status != last_status:
@@ -477,39 +475,39 @@ def router(
                 return
             await asyncio.sleep(POLL_S)
 
-    @r.get("/api/battles/{battle_id}/stream")
-    async def stream(request: Request, battle_id: str) -> Response:
-        parsed = _parse_id(battle_id)
+    @r.get("/api/chats/{chat_id}/stream")
+    async def stream(request: Request, chat_id: str) -> Response:
+        parsed = _parse_id(chat_id)
         if parsed is None:
             return _not_found()
         async with sessionmaker() as session:
             user = await current_user(request, session)
-            battle = await session.get(Battle, parsed, populate_existing=True)
+            chat = await session.get(Chat, parsed, populate_existing=True)
             user_id = user.id if user else None
-            if battle is None or not readable(battle, user_id):
+            if chat is None or not readable(chat, user_id):
                 return _not_found()
         resume_after = _last_event_id(request.headers.get("last-event-id"))
         return EventSourceResponse(follow(parsed, user_id, resume_after))
 
-    @r.get("/api/battles/{battle_id}/files/{side}/{path:path}")
-    async def battle_file(request: Request, battle_id: str, side: str, path: str) -> Response:
-        parsed = _parse_id(battle_id)
+    @r.get("/api/chats/{chat_id}/files/{side}/{path:path}")
+    async def chat_file(request: Request, chat_id: str, side: str, path: str) -> Response:
+        parsed = _parse_id(chat_id)
         if parsed is None or side not in SIDES:
             return _not_found()
         async with sessionmaker() as session:
             user = await current_user(request, session)
-            battle = await session.get(Battle, parsed, populate_existing=True)
-            if battle is None or not readable(battle, user.id if user else None):
+            chat = await session.get(Chat, parsed, populate_existing=True)
+            if chat is None or not readable(chat, user.id if user else None):
                 return _not_found()
             # The URL only selects a stored row; the storage key comes from the row, never from the URL.
-            row = await session.get(BattleFile, (parsed, side, path))
+            row = await session.get(ChatFile, (parsed, side, path))
             if row is None:
                 return _not_found()
             key = row.storage_key
         try:
             data = await files.get(key)
         except (OSError, ValueError) as exc:
-            log.warning("battle %s: file %s/%s unreadable: %s", parsed, side, path, type(exc).__name__)
+            log.warning("chat %s: file %s/%s unreadable: %s", parsed, side, path, type(exc).__name__)
             return _not_found()
 
         media_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
@@ -520,23 +518,23 @@ def router(
             headers["Content-Disposition"] = f"attachment; filename*=utf-8''{quote(posixpath.basename(path))}"
         return Response(data, media_type=media_type, headers=headers)
 
-    @r.get("/api/preview/{battle_id}/{side}/{key}/{path:path}")
-    async def preview_file(battle_id: str, side: str, key: str, path: str) -> Response:
+    @r.get("/api/preview/{chat_id}/{side}/{key}/{path:path}")
+    async def preview_file(chat_id: str, side: str, key: str, path: str) -> Response:
         """An answer's file for the sandboxed preview frame, authorized by the signed link instead of a cookie."""
-        parsed = _parse_id(battle_id)
+        parsed = _parse_id(chat_id)
         if parsed is None or side not in SIDES:
             return _not_found()
         if not preview_key_valid(settings.secret_key, parsed, side, key, datetime.now(UTC)):
             return _not_found()
         async with sessionmaker() as session:
-            row = await session.get(BattleFile, (parsed, side, path))
+            row = await session.get(ChatFile, (parsed, side, path))
             if row is None:
                 return _not_found()
             storage_key = row.storage_key
         try:
             data = await files.get(storage_key)
         except (OSError, ValueError) as exc:
-            log.warning("battle %s: preview file %s/%s unreadable: %s", parsed, side, path, type(exc).__name__)
+            log.warning("chat %s: preview file %s/%s unreadable: %s", parsed, side, path, type(exc).__name__)
             return _not_found()
         media_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
         if media_type.startswith("text/") or media_type in TEXT_MEDIA_TYPES:
@@ -550,24 +548,24 @@ def router(
         }
         return Response(data, media_type=media_type, headers=headers)
 
-    @r.get("/api/my/battles")
-    async def my_battles(request: Request) -> Response:
+    @r.get("/api/my/chats")
+    async def my_chats(request: Request) -> Response:
         async with sessionmaker() as session:
             user = await current_user(request, session)
             if user is None:
                 return error_response(401, "login_required")
             rows = (
                 await session.execute(
-                    select(Battle.id, Battle.task, Battle.created_at)
-                    .where(Battle.user_id == user.id)
-                    .order_by(Battle.created_at.desc(), Battle.id.desc())
-                    .limit(MY_BATTLES_LIMIT)
+                    select(Chat.id, Chat.task, Chat.created_at)
+                    .where(Chat.user_id == user.id)
+                    .order_by(Chat.created_at.desc(), Chat.id.desc())
+                    .limit(MY_CHATS_LIMIT)
                 )
             ).all()
         return JSONResponse(
             [
-                {"id": str(battle_id), "title": task[:TITLE_CHARS], "created_at": created_at.isoformat()}
-                for battle_id, task, created_at in rows
+                {"id": str(chat_id), "title": task[:TITLE_CHARS], "created_at": created_at.isoformat()}
+                for chat_id, task, created_at in rows
             ],
             headers=NO_STORE,
         )

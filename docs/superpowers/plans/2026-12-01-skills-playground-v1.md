@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A self-hostable skills playground running locally with `docker compose up`. A signed-in visitor picks a skill, a harness (Claude Code or Codex) and a model, types a task, and watches two blind answers stream side by side: the same CLI with the skill and without it. They vote, the battle reveals which side had the skill, and votes feed a leaderboard of win rate against no skill. Battles run on Corridor's API keys. A visitor can sign in with ChatGPT to run Codex battles on their own plan; this is off until OpenAI approves Corridor.
+**Goal:** A self-hostable skills playground running locally with `docker compose up`. A signed-in visitor picks a skill, a harness (Claude Code or Codex) and a model, types a task, and watches two blind answers stream side by side: the same CLI with the skill and without it. They vote, the chat reveals which side had the skill, and votes feed a leaderboard of win rate against no skill. Chats run on Corridor's API keys. A visitor can sign in with ChatGPT to run Codex chats on their own plan; this is off until OpenAI approves Corridor.
 
 **Architecture:**
 - **api:** FastAPI app for pages' data, auth and SSE.
-- **worker:** claims queued battles and runs each side's CLI headless in its own Docker sandbox.
+- **worker:** claims queued chats and runs each side's CLI headless in its own Docker sandbox.
 - **gateway:** a small proxy. The sandboxes call it instead of Anthropic or OpenAI, and it swaps in the real keys.
 - **Postgres:** holds everything, including the event stream the api relays.
 - **web:** a React app in the approved chat style.
@@ -26,7 +26,7 @@
 - AWS ECS and Terraform hosting;
 - the daily upstream-version sync job and admin review screen;
 - the skill page with confidence range, failure rates and README badges;
-- deleting battle content;
+- deleting chat content;
 - the open dataset export.
 
 This plan stores every field those features need.
@@ -37,39 +37,39 @@ This plan stores every field those features need.
   - Python 3.14; FastAPI, uv, ruff, ty, SQLAlchemy + Alembic, Postgres.
   - React + TypeScript (Vite), pnpm, biome.
   - Licence: Apache-2.0.
-- **Battle rules:**
-  - Every battle is **skill vs. no skill**: same sandbox image, same empty `/workspace`, same harness version, same model, same limits, started at the same time.
-  - A/B placement is random per battle and stored.
+- **Chat rules:**
+  - Every chat is **skill vs. no skill**: same sandbox image, same empty `/workspace`, same harness version, same model, same limits, started at the same time.
+  - A/B placement is random per chat and stored.
   - **The skill side is always told to use the skill.** The task is prefixed with `/skill-name` for Claude Code and `$skill-name` for Codex. The visitor never sees the prefix.
   - The skill is installed in the harness's **user-level** folder, never the workspace. The no-skill side has no skills at all.
-  - **The agent's own text is never edited.** Before the vote, events that load or read the skill are hidden. Each battle records whether the skill's name appeared in what the visitor saw (`name_leaked`).
+  - **The agent's own text is never edited.** Before the vote, events that load or read the skill are hidden. Each chat records whether the skill's name appeared in what the visitor saw (`name_leaked`).
 - **Counting and failures:**
   - A vote counts only if the skill actually loaded.
   - Votes from GitHub accounts younger than **30 days**, or from the owner of the skill's repo, are stored but not counted.
-  - **Infrastructure failure** (a sandbox didn't start, or the provider or gateway went down) voids the battle.
+  - **Infrastructure failure** (a sandbox didn't start, or the provider or gateway went down) voids the chat.
   - **Agent failure on one side** (timeout, token budget, CLI crash) makes the side that finished win automatically, and it counts.
-  - Agent failure on both sides voids the battle.
+  - Agent failure on both sides voids the chat.
 - **Score and ranking:**
   - Score = (wins + ½ × ties) ÷ counted results, and "both bad" counts as a tie.
   - The range is a 95% Wilson interval. A skill is ranked at **20** counted results, sorted by the interval's lower end.
 - **Limits:**
   - 10 minutes per side per turn.
-  - Up to 5 turns, and the vote ends the battle.
-  - A sandbox shuts down after the vote or 15 minutes after the last activity. A whole battle lasts at most 60 minutes.
-  - 20 battles per user per day.
-  - A global cap on battles running at once, with a queue.
-  - A configurable daily spend ceiling that pauses new battles.
+  - Up to 5 turns, and the vote ends the chat.
+  - A sandbox shuts down after the vote or 15 minutes after the last activity. A whole chat lasts at most 60 minutes.
+  - 20 chats per user per day.
+  - A global cap on chats running at once, with a queue.
+  - A configurable daily spend ceiling that pauses new chats.
 - **Secrets and publishing:**
-  - Nothing secret goes inside a sandbox. Sandboxes get a per-battle gateway token that works only for that battle and only until it ends.
+  - Nothing secret goes inside a sandbox. Sandboxes get a per-chat gateway token that works only for that chat and only until it ends.
   - Only skills with an open-source licence (MIT, Apache-2.0, ISC, BSD-2/3-Clause, CC0-1.0, MPL-2.0, Unlicense) are listed. A licence file in the skill's own folder overrides the repo's licence. A skill whose licence can't be determined is excluded.
-  - Before their first battle, the visitor agrees that tasks and answers are published after the vote and is told not to paste secrets.
+  - Before their first chat, the visitor agrees that tasks and answers are published after the vote and is told not to paste secrets.
 - **Who pays:**
-  - Claude Code battles always use Corridor's Anthropic API key.
-  - Codex battles use Corridor's OpenAI API key unless the visitor chose to use their own ChatGPT plan (Sign in with ChatGPT, Task 17).
+  - Claude Code chats always use Corridor's Anthropic API key.
+  - Codex chats use Corridor's OpenAI API key unless the visitor chose to use their own ChatGPT plan (Sign in with ChatGPT, Task 17).
   - Sign in with ChatGPT is off unless `siwc_enabled`.
   - The visitor's ChatGPT token never enters a sandbox, is encrypted at rest, and is sent only by the gateway, with `store: false` and `stream: true` forced on Responses requests.
-  - `Battle.billing` is `corridor` or `chatgpt`. The spend ceiling counts only `corridor`.
-  - A ChatGPT plan usage limit voids the battle.
+  - `Chat.billing` is `corridor` or `chatgpt`. The spend ceiling counts only `corridor`.
+  - A ChatGPT plan usage limit voids the chat.
 - **Models:**
   - Claude Code offers `Sonnet 5.5 → claude-sonnet-5-5`, `Opus 5.5 → claude-opus-5-5` and `Haiku 5.5 → claude-haiku-5-5`.
   - Codex models come only from the `CODEX_MODELS` setting. If it is empty, Codex is hidden.
@@ -77,11 +77,11 @@ This plan stores every field those features need.
 
 ## Review Focus
 
-1. **The skill's name leaking before the vote through tool events.** A Claude Code `Read` of `~/.claude/skills/<name>/SKILL.md`, or a Codex `cat ~/.agents/skills/<name>/...`, must not reach the visitor before the vote. Owned by Task 7 (`test_events_touching_skill_dir_are_hidden`) and Task 11 (`test_get_battle_hides_hidden_events_before_vote`).
-2. **Reloading the page mid-battle.** The SSE stream resumes from `Last-Event-ID` with no duplicate or missing events. Owned by Task 11 (`test_stream_resumes_after_last_event_id`).
+1. **The skill's name leaking before the vote through tool events.** A Claude Code `Read` of `~/.claude/skills/<name>/SKILL.md`, or a Codex `cat ~/.agents/skills/<name>/...`, must not reach the visitor before the vote. Owned by Task 7 (`test_events_touching_skill_dir_are_hidden`) and Task 11 (`test_get_chat_hides_hidden_events_before_vote`).
+2. **Reloading the page mid-chat.** The SSE stream resumes from `Last-Event-ID` with no duplicate or missing events. Owned by Task 11 (`test_stream_resumes_after_last_event_id`).
 3. **Agent-made files that are huge, numerous or hostile.** Collection is capped at 50 files, 5 MB each and 20 MB in total. Previews are served with `Content-Security-Policy: sandbox allow-scripts` and never run on the app's origin. Owned by Task 5 (`test_collect_files_respects_caps`) and Task 11 (`test_file_preview_is_sandboxed`).
-4. **Voting twice, voting by someone else, or voting on a running or void battle.** These return 409, 403 and 409, and nothing changes. Owned by Task 11 (`test_vote_rules`).
-5. **A gateway token reused after its battle ends, or used past its budget.** These return 401 and 429, and streamed responses pass through without being buffered. Owned by Task 8 (`test_revoked_token_rejected`, `test_over_cap_rejected`, `test_streams_without_buffering`).
+4. **Voting twice, voting by someone else, or voting on a running or void chat.** These return 409, 403 and 409, and nothing changes. Owned by Task 11 (`test_vote_rules`).
+5. **A gateway token reused after its chat ends, or used past its budget.** These return 401 and 429, and streamed responses pass through without being buffered. Owned by Task 8 (`test_revoked_token_rejected`, `test_over_cap_rejected`, `test_streams_without_buffering`).
 
 ---
 
@@ -105,10 +105,10 @@ server/src/ggskills/
   sandbox/base.py docker.py
   harness/events.py base.py claude_code.py codex.py registry.py
   gateway/tokens.py usage.py app.py
-  battles/rules.py files.py runner.py
+  chats/rules.py files.py runner.py
   moderation.py
   worker.py
-  api/app.py auth.py battles.py catalog.py
+  api/app.py auth.py chats.py catalog.py
 server/tests/                   mirrors src; fixtures/ for recorded harness streams
 web/                            Vite app (src/api.ts, styles/, components/, pages/)
 ```
@@ -135,17 +135,17 @@ web/                            Vite app (src/api.ts, styles/, components/, page
     - `github_client_id: str = ""`
     - `github_client_secret: str = ""`
     - `dev_login: bool = False`
-    - `max_concurrent_battles: int = 4`
+    - `max_concurrent_chats: int = 4`
     - `daily_spend_ceiling_usd: float = 50.0`
-    - `battles_per_user_per_day: int = 20`
+    - `chats_per_user_per_day: int = 20`
     - `turn_timeout_s: int = 600`
-    - `battle_max_s: int = 3600`
+    - `chat_max_s: int = 3600`
     - `idle_shutdown_s: int = 900`
     - `max_turns: int = 5`
     - `sandbox_image: str = "ggskills-sandbox:dev"`
     - `sandbox_network: str = "ggskills_sandbox"`
     - `files_dir: str = "/data/files"`
-    - `per_battle_token_cap: int = 400_000`
+    - `per_chat_token_cap: int = 400_000`
   - `ggskills.db.session`: `make_engine(url) -> AsyncEngine`, `make_sessionmaker(engine) -> async_sessionmaker[AsyncSession]`.
   - ORM models in `ggskills.db.models` (UUID primary keys unless noted; `created_at timestamptz default now()` on all):
     - `User`: `github_id: int` (unique), `login: str`, `github_created_at: datetime`, `is_admin: bool=False`, `consented_at: datetime | None`.
@@ -156,22 +156,22 @@ web/                            Vite app (src/api.ts, styles/, components/, page
       - unique `(repo, name)`
     - `SkillVersion`: `skill_id`, `commit_sha: str`, `status: str` in `pending|live|retired`. Unique `(skill_id, commit_sha)`.
     - `SkillFile`: `version_id`, `path: str`, `content: bytes`. Primary key `(version_id, path)`.
-    - `Battle`:
+    - `Chat`:
       - Who and what: `user_id`, `skill_version_id`, `harness: str`, `model: str` (label), `model_id: str`, `task: str`, `skill_side: str` in `a|b`.
       - State: `status: str` in `queued|running|ready|voted|void|auto`, `turn: int=1`, `started_at`, `finished_at`, `last_activity_at`.
       - Result: `vote: str | None` in `a|b|tie|bad`, `result: str | None` in `skill|baseline|tie|bad`, `result_source: str | None` in `vote|auto`, `counted: bool=False`.
       - Recorded facts: `skill_loaded: bool | None`, `name_leaked: bool | None`, `failure: dict | None`, `sessions: dict` (jsonb `{"a": id, "b": id}`), `harness_versions: dict` (jsonb).
       - `hidden: bool=False`.
-    - `BattleEvent`:
-      - `id: int` (bigserial primary key; this is the SSE id), `battle_id`, `side: str`, `turn: int`, `kind: str`, `payload: dict` (jsonb), `hidden_before_vote: bool`.
-      - Index on `(battle_id, id)`.
-    - `BattleFile`: `battle_id`, `side`, `path`, `size: int`, `storage_key: str`. Primary key `(battle_id, side, path)`.
+    - `ChatEvent`:
+      - `id: int` (bigserial primary key; this is the SSE id), `chat_id`, `side: str`, `turn: int`, `kind: str`, `payload: dict` (jsonb), `hidden_before_vote: bool`.
+      - Index on `(chat_id, id)`.
+    - `ChatFile`: `chat_id`, `side`, `path`, `size: int`, `storage_key: str`. Primary key `(chat_id, side, path)`.
     - `GatewayToken`:
-      - `token_hash: str` (primary key, sha256 hex), `battle_id`, `expires_at`, `revoked: bool=False`.
+      - `token_hash: str` (primary key, sha256 hex), `chat_id`, `expires_at`, `revoked: bool=False`.
       - `input_tokens: int=0`, `output_tokens: int=0`, `upstream_errors: int=0`, `token_cap: int`.
   - Test fixture `db_session` in `conftest.py`: a testcontainers Postgres 17 for the whole session, `alembic upgrade head` once, and a transaction rolled back after each test. Mark tests that need Docker with `@pytest.mark.docker`, and skip them when Docker isn't reachable.
 
-- [ ] **Step 1: Write the failing test.** `test_db.py::test_battle_round_trip` creates a User, Skill, SkillVersion and Battle (`skill_side="a"`, `status="queued"`), then reloads the Battle. Assert `status == "queued"`, `turn == 1`, `counted is False`, `sessions == {}`. Also `test_skill_unique_repo_name`: a second `Skill` with the same `(repo, name)` raises `IntegrityError`.
+- [ ] **Step 1: Write the failing test.** `test_db.py::test_chat_round_trip` creates a User, Skill, SkillVersion and Chat (`skill_side="a"`, `status="queued"`), then reloads the Chat. Assert `status == "queued"`, `turn == 1`, `counted is False`, `sessions == {}`. Also `test_skill_unique_repo_name`: a second `Skill` with the same `(repo, name)` raises `IntegrityError`.
 - [ ] **Step 2: Run it and check it fails.** `cd server && uv run pytest tests/test_db.py -v`. Expected: an import error for `ggskills.db.models`.
 - [ ] **Step 3: Write the settings, models, session helpers and the first Alembic revision** (generated with `alembic revision --autogenerate -m "initial"`, then checked by hand). Add `[tool.pytest.ini_options] asyncio_mode = "auto"` and markers. Add ruff (line length 120) and ty config.
 - [ ] **Step 4: Run the tests and check they pass.** `uv run pytest tests/test_db.py -v` → 2 passed. Then `uv run ruff check . && uv run ty check` → clean.
@@ -398,12 +398,12 @@ This task settles what the plan can't know yet: the exact event shapes and how e
 - Consumes: `GatewayToken` and `Settings`.
 - Produces:
   - `tokens`:
-    - `async issue_token(session, battle_id, *, ttl_s: int, token_cap: int) -> str` (plaintext `ggb_` + 32 random url-safe bytes; stores the sha256)
-    - `async revoke_tokens(session, battle_id) -> None`
+    - `async issue_token(session, chat_id, *, ttl_s: int, token_cap: int) -> str` (plaintext `ggb_` + 32 random url-safe bytes; stores the sha256)
+    - `async revoke_tokens(session, chat_id) -> None`
     - `async check_token(session, plaintext) -> GatewayToken` (raises `TokenRejected(status: 401 | 429)`: unknown, revoked or expired → 401; `input_tokens + output_tokens >= token_cap` → 429)
     - `async add_usage(session, token_hash, input_tokens, output_tokens) -> None`
     - `async add_upstream_error(session, token_hash) -> None`
-    - `async battle_usage(session, battle_id) -> Usage(input_tokens: int, output_tokens: int, upstream_errors: int)`
+    - `async chat_usage(session, chat_id) -> Usage(input_tokens: int, output_tokens: int, upstream_errors: int)`
   - `usage`:
     - `class AnthropicMeter`: `feed(chunk: bytes)` parses SSE. `message_start.message.usage.input_tokens` plus `cache_creation_input_tokens` and `cache_read_input_tokens` count as input. The last `message_delta.usage.output_tokens` counts as output. `feed_json(body: bytes)` handles non-streaming responses.
     - `class OpenAIMeter`: the same, using `response.completed` → `response.usage.input_tokens` and `output_tokens`.
@@ -419,7 +419,7 @@ This task settles what the plan can't know yet: the exact event shapes and how e
   - `test_issue_and_check_token`: a fresh token checks out, and the stored hash is not the plaintext.
   - `test_revoked_token_rejected`: after `revoke_tokens`, a proxied call returns 401 and the upstream is never called.
   - `test_over_cap_rejected`: with `token_cap=100` and usage at 100, the call returns 429.
-  - `test_key_swapped`: the upstream sees `x-api-key == settings.anthropic_api_key` and never the battle token.
+  - `test_key_swapped`: the upstream sees `x-api-key == settings.anthropic_api_key` and never the chat token.
   - `test_anthropic_meter_sse`: a recorded 6-event SSE body gives input 25 (input 10 + cache 15) and output 42.
   - `test_openai_meter_sse`: a `response.completed` event with usage 30/7 gives 30 and 7.
   - `test_streams_without_buffering`: the upstream yields 3 chunks with 0.3 s gaps. The client gets its first chunk in under 0.25 s, and usage is stored after the close.
@@ -427,11 +427,11 @@ This task settles what the plan can't know yet: the exact event shapes and how e
 - [ ] **Step 2: Run them and check they fail.**
 - [ ] **Step 3: Implement it.**
 - [ ] **Step 4: Run the tests and check they pass.**
-- [ ] **Step 5: Commit.** `git commit -m "feat: model gateway with per-battle tokens and usage metering"` (after `git add`).
+- [ ] **Step 5: Commit.** `git commit -m "feat: model gateway with per-chat tokens and usage metering"` (after `git add`).
 
-### Task 9: Battle rules and the first-turn runner
+### Task 9: Chat rules and the first-turn runner
 
-**Files:** Create `server/src/ggskills/battles/{rules,files,runner}.py`; Test `server/tests/battles/test_rules.py`, `test_runner.py`
+**Files:** Create `server/src/ggskills/chats/{rules,files,runner}.py`; Test `server/tests/chats/test_rules.py`, `test_runner.py`
 
 **Interfaces:**
 - Consumes: Sandbox and SandboxProvider (Task 5), Harness and Event (Task 7), tokens (Task 8), models (Task 1).
@@ -446,22 +446,22 @@ This task settles what the plan can't know yet: the exact event shapes and how e
       - both agent_failed → void/None
       - one agent_failed → auto, with "skill" if the skill side finished and "baseline" otherwise
     - `is_counted(*, skill_loaded: bool | None, voter_github_created_at: datetime, voter_login: str, skill_repo: str, now: datetime) -> bool`. A vote counts only when the skill loaded, the account is at least 30 days old, and the voter isn't the repo owner. The owner is `skill_repo.split("/")[0]`, compared case-insensitively.
-    - `visible_events(rows: Sequence[BattleEvent], *, revealed: bool) -> list[BattleEvent]`: drops `hidden_before_vote` rows until revealed, and drops `init` rows always.
-    - `name_leaked(rows: Sequence[BattleEvent], skill_name: str) -> bool`: true if any visible text or tool_call summary contains the skill name, case-insensitively.
-  - `files`: `class FileStore(Protocol): async put(key: str, data: bytes); async get(key: str) -> bytes` and `LocalFileStore(root: Path)`. The key is `f"{battle_id}/{side}/{path}"`, and `..` in a path is rejected.
+    - `visible_events(rows: Sequence[ChatEvent], *, revealed: bool) -> list[ChatEvent]`: drops `hidden_before_vote` rows until revealed, and drops `init` rows always.
+    - `name_leaked(rows: Sequence[ChatEvent], skill_name: str) -> bool`: true if any visible text or tool_call summary contains the skill name, case-insensitively.
+  - `files`: `class FileStore(Protocol): async put(key: str, data: bytes); async get(key: str) -> bytes` and `LocalFileStore(root: Path)`. The key is `f"{chat_id}/{side}/{path}"`, and `..` in a path is rejected.
   - `runner`:
     - `@dataclass RunnerDeps: sessionmaker; provider: SandboxProvider; harnesses: Mapping[str, Harness]; files: FileStore; settings: Settings`
-    - `async def run_first_turn(battle_id: UUID, deps: RunnerDeps) -> None`. It:
-      1. Loads the battle.
+    - `async def run_first_turn(chat_id: UUID, deps: RunnerDeps) -> None`. It:
+      1. Loads the chat.
       2. Creates both sandboxes concurrently. A `SandboxError` here counts as infra failure for both sides.
       3. Writes the skill files into `harness.skill_dir(name)` on the skill side only.
-      4. Issues one gateway token, with ttl `battle_max_s` and cap `per_battle_token_cap`.
-      5. Runs both sides concurrently with `turn_timeout_s`. Each parsed Event is stored as a `BattleEvent(turn=1)` as it arrives, and `last_activity_at` is updated.
+      4. Issues one gateway token, with ttl `chat_max_s` and cap `per_chat_token_cap`.
+      5. Runs both sides concurrently with `turn_timeout_s`. Each parsed Event is stored as a `ChatEvent(turn=1)` as it arrives, and `last_activity_at` is updated.
       6. Classifies each side:
          - ok: the CLI exited 0 and a `done` event arrived.
-         - infra_failed: a `SandboxError`, or the CLI failed while `battle_usage.upstream_errors > 0`.
+         - infra_failed: a `SandboxError`, or the CLI failed while `chat_usage.upstream_errors > 0`.
          - agent_failed: everything else, including `SandboxTimeout`.
-      7. Collects files from `/workspace` into the FileStore and `BattleFile`.
+      7. Collects files from `/workspace` into the FileStore and `ChatFile`.
       8. Sets `skill_loaded` (any `skill_loaded` event on the skill side), `name_leaked`, `sessions`, `harness_versions`, `failure`, `status` and `result`. When the status is `auto`, it also sets `result_source="auto"` and `counted = skill_loaded is True`.
       9. Revokes the token, closes both sandboxes, and sets `finished_at`.
 
@@ -480,24 +480,24 @@ This task settles what the plan can't know yet: the exact event shapes and how e
 - [ ] **Step 2: Run them and check they fail.**
 - [ ] **Step 3: Implement `rules.py`, `files.py` and `runner.py`.**
 - [ ] **Step 4: Run the tests and check they pass.**
-- [ ] **Step 5: Commit.** `git commit -m "feat: battle rules and first-turn runner"` (after `git add`).
+- [ ] **Step 5: Commit.** `git commit -m "feat: chat rules and first-turn runner"` (after `git add`).
 
 ### Task 10: Worker loop, queue and spend ceiling
 
 **Files:** Create `server/src/ggskills/worker.py`; add a `worker` command to `cli.py`; Test `server/tests/test_worker.py`
 
 **Interfaces:**
-- Consumes: `run_first_turn` and `RunnerDeps` (Task 9), `battle_usage` (Task 8).
+- Consumes: `run_first_turn` and `RunnerDeps` (Task 9), `chat_usage` (Task 8).
 - Produces:
   - `PRICES_USD_PER_MTOK: dict[str, tuple[float, float]] = {"claude-sonnet-5-5": (2.0, 10.0), "claude-opus-5-5": (4.0, 20.0), "claude-haiku-5-5": (0.10, 0.50)}`, plus prices for Codex models from settings `codex_prices` (`model=in/out`). An unknown model is priced at the highest known rate.
   - `async claim_next(session) -> UUID | None`: `SELECT ... WHERE status='queued' ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1`, then sets `running` and `started_at`.
-  - `async queue_position(session, battle_id) -> int` (1-based among queued battles; 0 if not queued)
-  - `async spend_today_usd(session) -> float` (gateway usage for battles created since midnight UTC × prices)
+  - `async queue_position(session, chat_id) -> int` (1-based among queued chats; 0 if not queued)
+  - `async spend_today_usd(session) -> float` (gateway usage for chats created since midnight UTC × prices)
   - `async paused(session, settings) -> bool` (spend ≥ ceiling)
-  - `async worker_loop(deps: RunnerDeps, *, poll_s: float = 1.0, stop: asyncio.Event) -> None`. It keeps at most `max_concurrent_battles` battles running as tasks, and claims new ones only when it isn't paused.
+  - `async worker_loop(deps: RunnerDeps, *, poll_s: float = 1.0, stop: asyncio.Event) -> None`. It keeps at most `max_concurrent_chats` chats running as tasks, and claims new ones only when it isn't paused.
 
 - [ ] **Step 1: Write the failing tests.**
-  - `test_claim_next_skips_locked`: two concurrent sessions claim two different battles, and a third claim gets None.
+  - `test_claim_next_skips_locked`: two concurrent sessions claim two different chats, and a third claim gets None.
   - `test_queue_position`
   - `test_spend_today_usd`: 1M input and 1M output tokens on `claude-sonnet-5-5` gives 12.0.
   - `test_loop_respects_concurrency`: with max 2 and 5 queued, and a fake runner that blocks, exactly 2 are running at once.
@@ -507,9 +507,9 @@ This task settles what the plan can't know yet: the exact event shapes and how e
 - [ ] **Step 4: Run the tests and check they pass.**
 - [ ] **Step 5: Commit.** `git commit -m "feat: worker loop with queue, concurrency cap and spend ceiling"` (after `git add`).
 
-### Task 11: API (auth, battles, stream, vote, files, catalog, leaderboard, moderation)
+### Task 11: API (auth, chats, stream, vote, files, catalog, leaderboard, moderation)
 
-**Files:** Create `server/src/ggskills/api/{app,auth,battles,catalog}.py`, `server/src/ggskills/moderation.py`; add an `api` command to `cli.py` (port 8080); Test `server/tests/api/test_auth.py`, `test_battles.py`, `test_catalog.py`, `test_moderation.py`
+**Files:** Create `server/src/ggskills/api/{app,auth,chats,catalog}.py`, `server/src/ggskills/moderation.py`; add an `api` command to `cli.py` (port 8080); Test `server/tests/api/test_auth.py`, `test_chats.py`, `test_catalog.py`, `test_moderation.py`
 
 **Interfaces:**
 - Consumes: Tasks 1, 2, 7, 9 and 10.
@@ -524,12 +524,12 @@ This task settles what the plan can't know yet: the exact event shapes and how e
   - **Options and skills.**
     - `GET /api/options` → `{harnesses: [{id, label, models: [label]}]}`
     - `GET /api/skills?q=&limit=20` → `[{id, name, repo, license, category, description, example_tasks}]`. These are listed skills with a live version, filtered by name or repo with `ILIKE`.
-  - **Starting a battle.** `POST /api/battles {skill_id, harness, model, task}`.
+  - **Starting a chat.** `POST /api/chats {skill_id, harness, model, task}`.
     - The response is 201 `{id}`.
-    - Errors: 401 not signed in; 403 `{"error": "consent_required"}`; 400 for an unknown skill, harness or model, or a task that isn't 1–4000 characters; 422 `{"error": "moderation", "reason"}`; 429 `{"error": "daily_limit"}` at `battles_per_user_per_day` in the last 24 h; 503 `{"error": "paused"}` when `paused()`.
+    - Errors: 401 not signed in; 403 `{"error": "consent_required"}`; 400 for an unknown skill, harness or model, or a task that isn't 1–4000 characters; 422 `{"error": "moderation", "reason"}`; 429 `{"error": "daily_limit"}` at `chats_per_user_per_day` in the last 24 h; 503 `{"error": "paused"}` when `paused()`.
     - It picks `skill_side` at random with `secrets.choice`.
-  - **Reading a battle.** `GET /api/battles/{id}` → `{id, status, queue_position, skill: {name, repo}, harness, model, task, turn, max_turns, is_owner, can_vote, events: [{id, side, turn, kind, payload}], files: {a: [path], b: [path]}, failure_side: "a"|"b"|null, vote, reveal}`.
-    - The owner can always read it. Anyone, signed in or not, can read it once the status is `voted` or `auto` and it isn't `hidden` (the public battle page). Anyone else gets 404. The same rule applies to the stream and file endpoints.
+  - **Reading a chat.** `GET /api/chats/{id}` → `{id, status, queue_position, skill: {name, repo}, harness, model, task, turn, max_turns, is_owner, can_vote, events: [{id, side, turn, kind, payload}], files: {a: [path], b: [path]}, failure_side: "a"|"b"|null, vote, reveal}`.
+    - The owner can always read it. Anyone, signed in or not, can read it once the status is `voted` or `auto` and it isn't `hidden` (the public chat page). Anyone else gets 404. The same rule applies to the stream and file endpoints.
     - `can_vote` is `is_owner and status == "ready" and vote is None`.
     - `events` are `visible_events(revealed=status in (voted, auto))`.
     - `reveal` is `{skill_side, skill_loaded, outcome}` or null. `outcome` is one of the four sentences from the mock:
@@ -537,52 +537,52 @@ This task settles what the plan can't know yet: the exact event shapes and how e
       - `"That counts as a win for no skill."`
       - `"That counts as a tie."`
       - `"That counts as a tie, and as \"both bad\"."`
-  - **Streaming a battle.** `GET /api/battles/{id}/stream` is SSE via sse-starlette.
-    - It sends `event: battle` with `id = BattleEvent.id` and data `{id, side, turn, kind, payload}` for visible events only.
+  - **Streaming a chat.** `GET /api/chats/{id}/stream` is SSE via sse-starlette.
+    - It sends `event: chat` with `id = ChatEvent.id` and data `{id, side, turn, kind, payload}` for visible events only.
     - It sends `event: status` with data `{status, queue_position}` whenever the status or queue position changes.
     - It polls the db every 0.5 s, honours `Last-Event-ID`, and closes after a final status.
-  - **Voting.** `POST /api/battles/{id}/vote {choice}`.
+  - **Voting.** `POST /api/chats/{id}/vote {choice}`.
     - 200 returns the GET body (now revealed).
     - Errors: 403 not the owner; 409 the status isn't ready or a vote already exists.
     - It sets `vote`, `result = result_from_vote(...)`, `result_source = "vote"`, `counted = is_counted(...)` and `status = "voted"`.
-  - **Files.** `GET /api/battles/{id}/files/{side}/{path:path}`.
+  - **Files.** `GET /api/chats/{id}/files/{side}/{path:path}`.
     - Only `a` or `b`, and 404 if the file is missing.
     - Headers `Content-Security-Policy: sandbox allow-scripts` and `X-Content-Type-Options: nosniff`, plus a guessed content type. A non-text file is served as an attachment.
   - **Lists.**
-    - `GET /api/my/battles` → `[{id, title, created_at}]`. The title is the task's first 60 characters, newest first, at most 30.
-    - `GET /api/leaderboard?harness=&model=` → `{ranked: [{name, repo, rate, low, high, results, verdict}], provisional: [{name, repo, results, needed}]}`. It aggregates counted battles by skill (all versions), uses `score()` and `RANK_MIN_RESULTS`, sorts ranked by `low` descending, and excludes `hidden` battles.
+    - `GET /api/my/chats` → `[{id, title, created_at}]`. The title is the task's first 60 characters, newest first, at most 30.
+    - `GET /api/leaderboard?harness=&model=` → `{ranked: [{name, repo, rate, low, high, results, verdict}], provisional: [{name, repo, results, needed}]}`. It aggregates counted chats by skill (all versions), uses `score()` and `RANK_MIN_RESULTS`, sorts ranked by `low` descending, and excludes `hidden` chats.
   - **Moderation.**
     - `class Moderator(Protocol): async def check(text: str) -> ModerationResult(allowed: bool, reason: str)`.
     - `ClaudeModerator(client: AsyncAnthropic)` uses `client.messages.parse(model="claude-opus-5-5", max_tokens=1024, output_format=ModerationVerdict)`, where `ModerationVerdict(allowed: bool, reason: str)`. A refusal stop reason means not allowed. The prompt blocks tasks asking for malware, attacks on others' systems, sexual content involving minors, harassment of real people, or credential theft. Ordinary coding and design tasks are allowed.
     - `AllowAllModerator` is used when no Anthropic key is set.
 
 - [ ] **Step 1: Write the failing tests.** Use httpx `AsyncClient` with `ASGITransport`, sign in with dev-login, and seed with a factory helper.
-  - `test_auth.py`: `test_me_requires_login`, `test_dev_login_then_me`, `test_consent_required_before_battle`.
-  - `test_battles.py`:
-    - `test_create_battle_queued`
-    - `test_daily_limit` (the 21st battle returns 429)
+  - `test_auth.py`: `test_me_requires_login`, `test_dev_login_then_me`, `test_consent_required_before_chat`.
+  - `test_chats.py`:
+    - `test_create_chat_queued`
+    - `test_daily_limit` (the 21st chat returns 429)
     - `test_paused_returns_503`
     - `test_moderation_rejects` (a fake Moderator → 422)
-    - `test_get_battle_hides_hidden_events_before_vote`
+    - `test_get_chat_hides_hidden_events_before_vote`
     - `test_vote_rules`: a non-owner gets 403; voting while running gets 409; the first vote gets 200 with `reveal.skill_side` set; a second vote gets 409.
     - `test_vote_reveals_hidden_events`
     - `test_stream_resumes_after_last_event_id`: insert 5 events, connect with `Last-Event-ID` = the 3rd id, and receive exactly events 4–5.
     - `test_file_preview_is_sandboxed`: the CSP header is present, and `../` in the path gives 404.
-    - `test_battle_visibility`: a signed-out reader gets 404 while the battle is `ready`, and 200 once it is `voted`. It gets 404 again after `ggskills battle hide ID`, a CLI command this task adds that sets `hidden=True`.
+    - `test_chat_visibility`: a signed-out reader gets 404 while the chat is `ready`, and 200 once it is `voted`. It gets 404 again after `ggskills chat hide ID`, a CLI command this task adds that sets `hidden=True`.
   - `test_catalog.py`:
     - `test_options_hide_codex_without_models`
     - `test_skills_search`
-    - `test_leaderboard_ranks_and_provisional`: skill X with 20 counted results (15 wins, 2 ties) is ranked with rate 0.8 and verdict "helps"; skill Y with 5 results is provisional, needing 15; uncounted battles are ignored.
+    - `test_leaderboard_ranks_and_provisional`: skill X with 20 counted results (15 wins, 2 ties) is ranked with rate 0.8 and verdict "helps"; skill Y with 5 results is provisional, needing 15; uncounted chats are ignored.
   - `test_moderation.py`: a fake client with refusal → not allowed.
 - [ ] **Step 2: Run them and check they fail.**
 - [ ] **Step 3: Implement it.** Mount the routers. Serve `/api/*` and `/auth/*` only, since the web app is separate.
 - [ ] **Step 4: Run the tests and check they pass.** Then run the full suite: `uv run pytest -v` (the docker-marked tests too, with Docker running).
-- [ ] **Step 5: Commit.** `git commit -m "feat: api for battles, voting, streaming, catalog and leaderboard"` (after `git add`).
+- [ ] **Step 5: Commit.** `git commit -m "feat: api for chats, voting, streaming, catalog and leaderboard"` (after `git add`).
 
 ### Task 12: Web app shell, tokens, sidebar and Start page
 
 **Files:**
-- Create: `web/` (Vite React-TS template, then trimmed), `web/biome.json`, `web/src/main.tsx`, `App.tsx` (routes `/`, `/b/:id`, `/leaderboard`)
+- Create: `web/` (Vite React-TS template, then trimmed), `web/biome.json`, `web/src/main.tsx`, `App.tsx` (routes `/`, `/c/:id`, `/leaderboard`)
 - Create: `web/src/api.ts`, `web/src/styles/corridor-tokens.css`, `web/src/styles/app.css`
 - Create: `web/src/components/{Sidebar,Composer,PillPicker}.tsx`, `web/src/pages/StartPage.tsx`
 - Test: `web/src/components/Composer.test.tsx`
@@ -590,40 +590,40 @@ This task settles what the plan can't know yet: the exact event shapes and how e
 **Interfaces:**
 - Consumes: the HTTP contract from Task 11.
 - Produces:
-  - `api.ts` holds typed fetchers for every endpoint above, with types `Battle`, `BattleEvent`, `Skill`, `Options`, `Leaderboard`, `Me` matching the JSON exactly. It also has `openBattleStream(id, onEvent, onStatus): () => void` (EventSource) and `ApiError(status, body)`.
+  - `api.ts` holds typed fetchers for every endpoint above, with types `Chat`, `ChatEvent`, `Skill`, `Options`, `Leaderboard`, `Me` matching the JSON exactly. It also has `openChatStream(id, onEvent, onStatus): () => void` (EventSource) and `ApiError(status, body)`.
   - The `Composer` props are `{skills: Skill[]; options: Options; onSubmit(v: {skillId: string; harness: string; model: string; task: string}): void; busy: boolean}`.
 - Styles:
   - `corridor-tokens.css` is a copy of `project/colors_and_type.css` from the Corridor Core Platform UI Kit (https://claude.ai/artifact/Eyep42voCHqbtGN5hRT8Tm; read it with the Artifact tool), with the `@font-face` and `@import` lines removed. Dark mode is `[data-theme="dark"]`, set from `prefers-color-scheme`.
   - The font is `@fontsource/dm-sans` at weights 400, 500 and 600.
-- Layout and copy follow the mock's "Start a battle" artboard:
-  - The sidebar holds the "gg-skills" mark, **New battle**, **Leaderboard**, "Your battles" (from `/api/my/battles`), and **Sign in with GitHub** when signed out.
+- Layout and copy follow the mock's "Start a chat" artboard:
+  - The sidebar holds the "gg-skills" mark, **New chat**, **Leaderboard**, "Your chats" (from `/api/my/chats`), and **Sign in with GitHub** when signed out.
   - The headline is "Does this skill actually help?" with the sub-line "You get two answers, one with the skill and one without. Pick the better one."
-  - The rounded composer holds the textarea (placeholder "Give the agent a task…"), the skill pill (with a searchable menu), the harness pill and the model pill, and a round send button with `aria-label="Start battle"`.
+  - The rounded composer holds the textarea (placeholder "Give the agent a task…"), the skill pill (with a searchable menu), the harness pill and the model pill, and a round send button with `aria-label="Start chat"`.
   - Example chips come from the chosen skill's `example_tasks`.
   - The footnote reads "Your task and both answers are made public after you vote. Don't paste secrets."
   - The first submit by an unconsented user shows a consent dialog with that same sentence and **I agree**, which posts `/api/me/consent`.
-  - Submitting navigates to `/b/:id`.
+  - Submitting navigates to `/c/:id`.
 - The dev server proxies `/api` and `/auth` to `http://localhost:8080`.
 
 - [ ] **Step 1: Write the failing tests.**
   - `test("send is disabled until a task is typed")`
   - `test("clicking an example fills the task")`
-  - `test("submits chosen skill, harness, model and task")`: render with 2 skills and the options; pick the second skill and type; click "Start battle"; `onSubmit` is called with `{skillId: "s2", harness: "claude-code", model: "Sonnet 5.5", task: "Build X"}`.
+  - `test("submits chosen skill, harness, model and task")`: render with 2 skills and the options; pick the second skill and type; click "Start chat"; `onSubmit` is called with `{skillId: "s2", harness: "claude-code", model: "Sonnet 5.5", task: "Build X"}`.
 - [ ] **Step 2: Run them and check they fail.** `cd web && pnpm vitest run`.
 - [ ] **Step 3: Implement the shell, tokens, sidebar, composer and Start page.**
 - [ ] **Step 4: Check.** `pnpm vitest run` passes, `pnpm biome check .` is clean, and `pnpm tsc --noEmit` is clean.
 - [ ] **Step 5: Commit.** `git add web && git commit -m "feat(web): shell, sidebar and start page"`
 
-### Task 13: Web Battle page
+### Task 13: Web Chat page
 
-**Files:** Create `web/src/pages/BattlePage.tsx`, `web/src/components/{AnswerColumn,VoteBar,FilePreview,FollowUpBox}.tsx`; Test `web/src/components/VoteBar.test.tsx`, `AnswerColumn.test.tsx`, `web/src/pages/BattlePage.test.tsx`
+**Files:** Create `web/src/pages/ChatPage.tsx`, `web/src/components/{AnswerColumn,VoteBar,FilePreview,FollowUpBox}.tsx`; Test `web/src/components/VoteBar.test.tsx`, `AnswerColumn.test.tsx`, `web/src/pages/ChatPage.test.tsx`
 
 **Interfaces:**
 - Consumes: `api.ts` (Task 12).
 - Produces:
-  - `AnswerColumn` props: `{label: "Answer A" | "Answer B"; events: BattleEvent[]; files: string[]; battleId: string; side: "a" | "b"; tag: string | null; failed: boolean}`
+  - `AnswerColumn` props: `{label: "Answer A" | "Answer B"; events: ChatEvent[]; files: string[]; chatId: string; side: "a" | "b"; tag: string | null; failed: boolean}`
   - `VoteBar` props: `{onVote(choice: "a" | "b" | "tie" | "bad"): void; disabled: boolean}`
-- Layout follows the mock's "Battle" artboard:
+- Layout follows the mock's "Chat" artboard:
   - A top line with the skill name and "Claude Code · Sonnet 5.5".
   - The task in a right-aligned bubble.
   - Two columns, each with: its label; text events joined into paragraphs; a collapsible summary "Ran {n} commands, made {m} files" (n = `tool_call` count, m = files length) that expands to the list of tool_call summaries; and a `FilePreview` for each `.html` file. `FilePreview` is an `<iframe sandbox="allow-scripts">` pointing at the files URL, with an **Open** link.
@@ -633,22 +633,22 @@ This task settles what the plan can't know yet: the exact event shapes and how e
   - After the vote:
     - The tags are "with {skill}" on the skill side and "no skill" on the other.
     - The line reads "You voted **{label}**. Answer {X} had {skill}, answer {Y} had no skill." followed by `reveal.outcome`.
-    - The buttons are **New battle** and **Leaderboard**.
-  - For `status == "auto"`, it shows "Answer {failed side} didn't finish ({reason}), so this battle was scored automatically."
-  - For `void`, it shows "Something went wrong on our side. This battle doesn't count." with a **Run it again** button that posts the same skill, harness, model and task.
-  - The follow-up box ("Ask both a follow-up…", with the hint "Both answers get the same follow-up. Voting ends the battle.") renders only when `can_vote` and `turn < max_turns`. It is disabled until Task 16 wires it.
+    - The buttons are **New chat** and **Leaderboard**.
+  - For `status == "auto"`, it shows "Answer {failed side} didn't finish ({reason}), so this chat was scored automatically."
+  - For `void`, it shows "Something went wrong on our side. This chat doesn't count." with a **Run it again** button that posts the same skill, harness, model and task.
+  - The follow-up box ("Ask both a follow-up…", with the hint "Both answers get the same follow-up. Voting ends the chat.") renders only when `can_vote` and `turn < max_turns`. It is disabled until Task 16 wires it.
 
 - [ ] **Step 1: Write the failing tests.**
   - `VoteBar.test`: clicking "Both bad" calls `onVote("bad")`.
   - `AnswerColumn.test`: 4 `tool_call` events and 2 files show "Ran 4 commands, made 2 files"; text events render in order.
-  - `BattlePage.test` (with mocked `api`):
+  - `ChatPage.test` (with mocked `api`):
     - "shows vote row when can_vote"
     - "after voting shows tags and outcome and hides vote row and follow-up box"
     - "queued shows queue position"
 - [ ] **Step 2: Run them and check they fail.**
 - [ ] **Step 3: Implement it.**
 - [ ] **Step 4: Run the tests and check they pass, along with biome and tsc.**
-- [ ] **Step 5: Commit.** `git commit -m "feat(web): battle page with streaming, vote and reveal"` (after `git add`).
+- [ ] **Step 5: Commit.** `git commit -m "feat(web): chat page with streaming, vote and reveal"` (after `git add`).
 
 ### Task 14: Web Leaderboard page
 
@@ -663,7 +663,7 @@ This task settles what the plan can't know yet: the exact event shapes and how e
   - A dashed "No skill · 50%" divider sits before the first row whose `rate < 0.5`.
   - The footnote reads "A skill is ranked once it has 20 votes. Below 50% means the skill made answers worse. Only skills with an open-source licence are listed."
   - Provisional skills are listed below in a small "Not enough votes yet" section with "{needed} more votes needed".
-  - Empty state: "No skill has 20 votes yet. Start a battle to get things going." with a **Start a battle** link.
+  - Empty state: "No skill has 20 votes yet. Start a chat to get things going." with a **Start a chat** link.
 
 - [ ] **Step 1: Write the failing tests.**
   - "renders divider between 50% rows": rows at rates 0.71, 0.55, 0.48 put the divider between rows 2 and 3.
@@ -688,35 +688,35 @@ This task settles what the plan can't know yet: the exact event shapes and how e
 
 - [ ] **Step 1: Write `scripts/smoke.sh`.** Using `curl`, it:
   1. Dev-logs in and consents.
-  2. Picks the first listed skill and Claude Code · Haiku 5.5, and posts the battle "Write a one-line haiku about bicycles to haiku.txt".
-  3. Polls `GET /api/battles/{id}` until the status isn't queued or running, for up to 10 minutes.
+  2. Picks the first listed skill and Claude Code · Haiku 5.5, and posts the chat "Write a one-line haiku about bicycles to haiku.txt".
+  3. Polls `GET /api/chats/{id}` until the status isn't queued or running, for up to 10 minutes.
   4. Asserts the status is `ready`, both sides have at least one `text` event, and `files.a` or `files.b` contains `haiku.txt`.
   5. Votes `a` and asserts `reveal.skill_side` is set.
 - [ ] **Step 2: Run it and check it fails** before the compose wiring exists: `docker compose up -d && scripts/smoke.sh` → non-zero exit.
 - [ ] **Step 3: Wire compose, the server Dockerfile and the README.**
-- [ ] **Step 4: Run it again and check it passes.** `scripts/smoke.sh` → "smoke ok". Then open http://localhost:5173, run one battle by hand, and check it matches the mock.
+- [ ] **Step 4: Run it again and check it passes.** `scripts/smoke.sh` → "smoke ok". Then open http://localhost:5173, run one chat by hand, and check it matches the mock.
 - [ ] **Step 5: Commit.** `git commit -m "feat: full local stack and smoke test"` (after `git add`).
 
 ### Task 16: Follow-up turns (last)
 
-**Files:** Modify `battles/runner.py` (`run_followup`, sandbox registry, idle reaper), `worker.py` (follow-up queue), `api/battles.py` (new endpoint), `web/src/components/FollowUpBox.tsx` (enable); Test `server/tests/battles/test_followup.py`, `server/tests/api/test_battles.py::test_followup_rules`, `web/src/components/FollowUpBox.test.tsx`
+**Files:** Modify `chats/runner.py` (`run_followup`, sandbox registry, idle reaper), `worker.py` (follow-up queue), `api/chats.py` (new endpoint), `web/src/components/FollowUpBox.tsx` (enable); Test `server/tests/chats/test_followup.py`, `server/tests/api/test_chats.py::test_followup_rules`, `web/src/components/FollowUpBox.test.tsx`
 
 **Interfaces:**
-- Consumes: `Harness.resume_argv` and `Battle.sessions`.
+- Consumes: `Harness.resume_argv` and `Chat.sessions`.
 - Produces:
   - `runner.SandboxRegistry`:
-    - `put(battle_id, a: Sandbox, b: Sandbox)`, `get(battle_id) -> tuple[Sandbox, Sandbox] | None`, `async close(battle_id)`.
-    - `async reap(now, idle_s, max_s)` closes battles idle for 15 minutes or older than 60 minutes, and sets battles still `ready` to `void` with `failure = {"reason": "expired"}`.
-  - `run_first_turn` now keeps the sandboxes in the registry when the status is ready, instead of closing them. The vote endpoint signals the worker to close them through a `battle_closures` row, polled by the worker.
-  - `async run_followup(battle_id: UUID, message: str, deps: RunnerDeps) -> None` runs `resume_argv` on both sides with the stored session ids and stores events with `turn = n + 1`. The same failure rules apply. If the sandboxes are gone, the battle is voided.
-  - `POST /api/battles/{id}/messages {text}`.
+    - `put(chat_id, a: Sandbox, b: Sandbox)`, `get(chat_id) -> tuple[Sandbox, Sandbox] | None`, `async close(chat_id)`.
+    - `async reap(now, idle_s, max_s)` closes chats idle for 15 minutes or older than 60 minutes, and sets chats still `ready` to `void` with `failure = {"reason": "expired"}`.
+  - `run_first_turn` now keeps the sandboxes in the registry when the status is ready, instead of closing them. The vote endpoint signals the worker to close them through a `chat_closures` row, polled by the worker.
+  - `async run_followup(chat_id: UUID, message: str, deps: RunnerDeps) -> None` runs `resume_argv` on both sides with the stored session ids and stores events with `turn = n + 1`. The same failure rules apply. If the sandboxes are gone, the chat is voided.
+  - `POST /api/chats/{id}/messages {text}`.
     - 202 means the message was accepted and the turn incremented.
     - Errors: 403 not the owner; 409 not ready, already voted, or `turn >= max_turns`; 422 moderation.
-    - It sets the status to `running` and inserts a `battle_followups(battle_id, turn, text)` row that the worker claims like a battle.
+    - It sets the status to `running` and inserts a `chat_followups(chat_id, turn, text)` row that the worker claims like a chat.
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_followup_appends_turn_two_events`: fake sandboxes, after the first turn and a follow-up, give events with turn 2 on both sides, and `resume_argv` is called with each side's session id.
-  - `test_reaper_voids_idle_ready_battle`
+  - `test_reaper_voids_idle_ready_chat`
   - `test_followup_rules`: 403 / 409 at `max_turns` / 202.
   - `FollowUpBox.test`: sending calls the API and clears the box.
 - [ ] **Step 2: Run them and check they fail.**
@@ -728,9 +728,9 @@ This task settles what the plan can't know yet: the exact event shapes and how e
 
 **Files:**
 - Create: `docs/siwc-notes.md`, `server/src/ggskills/siwc/{crypto,oauth,store}.py`, `server/src/ggskills/api/siwc.py`, an Alembic revision
-- Modify: `config.py`, `gateway/app.py`, `gateway/tokens.py` (plan-limit flag), `battles/runner.py`, `worker.py` (`spend_today_usd`), `api/battles.py`, `api/catalog.py` (`/api/options`), `api/auth.py` (`/api/me`)
-- Modify (web): `web/src/api.ts`, `components/Composer.tsx`, `components/Sidebar.tsx`, `pages/BattlePage.tsx`; Create `web/src/components/ChatGPTConnect.tsx`
-- Test: `server/tests/siwc/test_crypto.py`, `test_oauth.py`, `test_store.py`; `server/tests/api/test_siwc.py`; `server/tests/gateway/test_chatgpt_billing.py`; `server/tests/battles/test_chatgpt_battle.py`; `web/src/components/ChatGPTConnect.test.tsx`
+- Modify: `config.py`, `gateway/app.py`, `gateway/tokens.py` (plan-limit flag), `chats/runner.py`, `worker.py` (`spend_today_usd`), `api/chats.py`, `api/catalog.py` (`/api/options`), `api/auth.py` (`/api/me`)
+- Modify (web): `web/src/api.ts`, `components/Composer.tsx`, `components/Sidebar.tsx`, `pages/ChatPage.tsx`; Create `web/src/components/ChatGPTConnect.tsx`
+- Test: `server/tests/siwc/test_crypto.py`, `test_oauth.py`, `test_store.py`; `server/tests/api/test_siwc.py`; `server/tests/gateway/test_chatgpt_billing.py`; `server/tests/chats/test_chatgpt_chat.py`; `web/src/components/ChatGPTConnect.test.tsx`
 
 **Interfaces:**
 - Consumes: Tasks 1, 8, 9, 10, 11 and 12–13.
@@ -745,7 +745,7 @@ This task settles what the plan can't know yet: the exact event shapes and how e
     - `token_encryption_key: str = ""` (a Fernet key, required when `siwc_enabled`; startup fails without it)
   - Database (new revision):
     - `chatgpt_connections(user_id pk/fk, access_token_enc bytea, refresh_token_enc bytea, expires_at timestamptz, account_id text null, created_at, updated_at)`
-    - `battles.billing text not null default 'corridor'`, checked to be one of `corridor|chatgpt`
+    - `chats.billing text not null default 'corridor'`, checked to be one of `corridor|chatgpt`
     - `gateway_tokens.plan_limited bool not null default false`
   - `siwc.crypto`: `encrypt(key: str, plaintext: str) -> bytes` and `decrypt(key: str, blob: bytes) -> str`, using `cryptography.fernet`.
   - `siwc.oauth`:
@@ -764,16 +764,16 @@ This task settles what the plan can't know yet: the exact event shapes and how e
     - `DELETE /api/me/chatgpt` → 204.
     - All three return 404 when disabled.
     - `GET /api/me` gains `chatgpt_connected: bool`, and `GET /api/options` gains `siwc_enabled: bool`.
-    - `POST /api/battles` takes an optional `billing` (default `corridor`). `chatgpt` returns 400 `{"error": "billing"}` unless the harness is `codex`, `siwc_enabled` is on, and the user is connected.
-    - `GET /api/battles/{id}` gains `billing`.
-  - Runner: for a `chatgpt` battle, before creating sandboxes, calls `get_fresh_access_token(min_valid_s=battle_max_s)`. On `ChatGPTDisconnected` the battle is `void` with failure reason `chatgpt_disconnected`. A side whose gateway token row has `plan_limited` is `infra_failed`, and the battle is void with reason `plan_limit`.
-  - Gateway: for `/openai/...` calls on a `chatgpt` battle, it gets the visitor's token with `get_fresh_access_token(min_valid_s=60)` and sends `Authorization: Bearer <it>` (never Corridor's key). On `POST .../responses` it rewrites the JSON body so `store` is false and `stream` is true. When OpenAI reports a usage limit (the shape recorded in `docs/siwc-notes.md`), it sets `plan_limited` and passes the error through.
-  - Worker: `spend_today_usd` counts only `billing = 'corridor'` battles.
+    - `POST /api/chats` takes an optional `billing` (default `corridor`). `chatgpt` returns 400 `{"error": "billing"}` unless the harness is `codex`, `siwc_enabled` is on, and the user is connected.
+    - `GET /api/chats/{id}` gains `billing`.
+  - Runner: for a `chatgpt` chat, before creating sandboxes, calls `get_fresh_access_token(min_valid_s=chat_max_s)`. On `ChatGPTDisconnected` the chat is `void` with failure reason `chatgpt_disconnected`. A side whose gateway token row has `plan_limited` is `infra_failed`, and the chat is void with reason `plan_limit`.
+  - Gateway: for `/openai/...` calls on a `chatgpt` chat, it gets the visitor's token with `get_fresh_access_token(min_valid_s=60)` and sends `Authorization: Bearer <it>` (never Corridor's key). On `POST .../responses` it rewrites the JSON body so `store` is false and `stream` is true. When OpenAI reports a usage limit (the shape recorded in `docs/siwc-notes.md`), it sets `plan_limited` and passes the error through.
+  - Worker: `spend_today_usd` counts only `billing = 'corridor'` chats.
   - Web:
-    - When Codex is the selected harness and `siwc_enabled` is on, the composer shows **Sign in with ChatGPT**, with the line "Run Codex battles on your own ChatGPT plan" (button styling per OpenAI's UI guidelines in the notes). Once connected, it shows a pill "Your ChatGPT plan" (on by default, and clicking it switches to Corridor's key).
+    - When Codex is the selected harness and `siwc_enabled` is on, the composer shows **Sign in with ChatGPT**, with the line "Run Codex chats on your own ChatGPT plan" (button styling per OpenAI's UI guidelines in the notes). Once connected, it shows a pill "Your ChatGPT plan" (on by default, and clicking it switches to Corridor's key).
     - The sidebar account area gets **Disconnect ChatGPT**.
-    - The battle top line adds "· your ChatGPT plan" for `chatgpt` battles.
-    - A `plan_limit` void shows "Your ChatGPT plan's usage limit was reached. This battle doesn't count."
+    - The chat top line adds "· your ChatGPT plan" for `chatgpt` chats.
+    - A `plan_limit` void shows "Your ChatGPT plan's usage limit was reached. This chat doesn't count."
 
 - [ ] **Step 1: Write `docs/siwc-notes.md` from OpenAI's docs.** Read https://developers.openai.com/siwc and its sign-in, token-reference, profiles-and-sessions, self-hosted-vms, errors-and-recovery, ui-ux-guidelines and Codex app-server pages. Record:
   - the authorize and token URLs;
@@ -799,18 +799,18 @@ This task settles what the plan can't know yet: the exact event shapes and how e
     - `test_disabled_returns_404`
     - `test_login_callback_connects` (fake client)
     - `test_disconnect_deletes_tokens`
-    - `test_create_chatgpt_battle_rules`: Claude Code → 400; not connected → 400; disabled → 400; Codex and connected → 201 with `billing == "chatgpt"`.
+    - `test_create_chatgpt_chat_rules`: Claude Code → 400; not connected → 400; disabled → 400; Codex and connected → 201 with `billing == "chatgpt"`.
   - `test_chatgpt_billing.py`:
     - `test_gateway_uses_visitor_token_and_forces_store_false`: the upstream sees `Bearer <visitor token>` and a body with `store` false and `stream` true. Corridor's key never appears.
     - `test_usage_limit_sets_plan_limited`
-    - `test_corridor_battle_unchanged`
-  - `test_chatgpt_battle.py`:
+    - `test_corridor_chat_unchanged`
+  - `test_chatgpt_chat.py`:
     - `test_visitor_token_never_reaches_sandbox`: the FakeSandbox records every env and every file written; the visitor's token string appears in none.
-    - `test_disconnected_voids_battle`
-    - `test_plan_limit_voids_battle`
+    - `test_disconnected_voids_chat`
+    - `test_plan_limit_voids_chat`
     - `test_spend_excludes_chatgpt_billing`
   - `ChatGPTConnect.test.tsx`: the sign-in button shows for Codex when enabled and disconnected; it's hidden for Claude Code; when connected, the "Your ChatGPT plan" pill shows and is on by default.
-- [ ] **Step 3: Run them and check they fail.** `uv run pytest tests/siwc tests/api/test_siwc.py tests/gateway/test_chatgpt_billing.py tests/battles/test_chatgpt_battle.py -v` and `pnpm vitest run src/components/ChatGPTConnect.test.tsx`.
+- [ ] **Step 3: Run them and check they fail.** `uv run pytest tests/siwc tests/api/test_siwc.py tests/gateway/test_chatgpt_billing.py tests/chats/test_chatgpt_chat.py -v` and `pnpm vitest run src/components/ChatGPTConnect.test.tsx`.
 - [ ] **Step 4: Implement it.** Add `cryptography` to the server dependencies.
 - [ ] **Step 5: Run the tests and check they pass.** Then run the full suites, `uv run pytest -v` and `pnpm vitest run`, and `scripts/smoke.sh` with `siwc_enabled` off, which must be unchanged.
-- [ ] **Step 6: Commit.** `git commit -m "feat: sign in with ChatGPT for Codex battles (off by default)"` (after `git add`).
+- [ ] **Step 6: Commit.** `git commit -m "feat: sign in with ChatGPT for Codex chats (off by default)"` (after `git add`).

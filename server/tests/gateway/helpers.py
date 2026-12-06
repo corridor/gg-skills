@@ -2,10 +2,10 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
-from ggskills.db.models import Battle, Skill, SkillVersion, User
+from ggskills.db.models import Chat, Skill, SkillVersion, User
 
 
-async def make_battle(session) -> uuid.UUID:
+async def make_chat(session) -> uuid.UUID:
     user = User(
         github_id=abs(hash(uuid.uuid4())) % 10**9,
         login="u" + uuid.uuid4().hex[:8],
@@ -25,7 +25,7 @@ async def make_battle(session) -> uuid.UUID:
     version = SkillVersion(skill_id=skill.id, commit_sha="a" * 40, status="live")
     session.add(version)
     await session.flush()
-    battle = Battle(
+    chat = Chat(
         user_id=user.id,
         skill_version_id=version.id,
         harness="claude-code",
@@ -35,9 +35,9 @@ async def make_battle(session) -> uuid.UUID:
         skill_side="a",
         status="running",
     )
-    session.add(battle)
+    session.add(chat)
     await session.flush()
-    return battle.id
+    return chat.id
 
 
 def shared_sessionmaker(session):

@@ -1,7 +1,7 @@
-import type { BattleEvent } from "../api";
+import type { ChatEvent } from "../api";
 import { buildTimeline, touchedFile } from "./timeline";
 
-const ev = (id: number, kind: string, payload: Record<string, unknown> = {}): BattleEvent => ({
+const ev = (id: number, kind: string, payload: Record<string, unknown> = {}): ChatEvent => ({
   id,
   side: "a",
   turn: 1,
@@ -23,7 +23,7 @@ test("joins streamed text and lets the whole message replace it", () => {
   ]);
 });
 
-test("pairs results with calls by id, or in order for older battles", () => {
+test("pairs results with calls by id, or in order for older chats", () => {
   const items = buildTimeline([
     ev(1, "tool_call", { tool: "Bash", summary: "a", call_id: "x" }),
     ev(2, "tool_call", { tool: "Bash", summary: "b", call_id: "y" }),

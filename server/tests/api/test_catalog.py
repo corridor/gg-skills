@@ -5,7 +5,7 @@ import pytest
 
 from ggskills.db.models import SkillVersion
 from ggskills.scoring import score
-from tests.api.helpers import api_settings, make_battle, make_skill, make_user
+from tests.api.helpers import api_settings, make_chat, make_skill, make_user
 
 pytestmark = pytest.mark.docker
 
@@ -61,6 +61,7 @@ async def test_skills_search(make_api, db_session):
             "category": "Frontend",
             "description": "Does a thing",
             "example_tasks": ["Build a landing page for a coffee shop"],
+            "stars": front.stars,
             "source_url": AnyHttpsGitHub(),
         }
     ]
@@ -78,7 +79,7 @@ async def test_leaderboard_ranks_and_provisional(make_api, db_session):
     async def results(version, outcomes: list[str], **fields) -> None:
         values: dict[str, Any] = {"status": "voted", "counted": True, "result_source": "vote", **fields}
         for result in outcomes:
-            await make_battle(db_session, user=voter, version=version, result=result, **values)
+            await make_chat(db_session, user=voter, version=version, result=result, **values)
 
     # X: 20 counted results over two versions, 15 wins and 2 ties ("bad" is a tie)
     await results(x_v1, ["skill"] * 10 + ["tie", "baseline"])

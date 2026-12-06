@@ -4,7 +4,7 @@ The four fixtures in `server/tests/fixtures/` came from the pinned CLI binaries 
 
 ## Claude Code 2.1.333
 
-Install the battle skill in `/home/agent/.claude/skills/<name>/SKILL.md`. As the `agent` user, launch from `/workspace` with:
+Install the chat skill in `/home/agent/.claude/skills/<name>/SKILL.md`. As the `agent` user, launch from `/workspace` with:
 
 ```sh
 claude -p --output-format stream-json --verbose --model claude-haiku-5-5 \
@@ -24,7 +24,7 @@ The gateway detects local slash expansion when the model request contains a comm
 
 ## Codex 0.172.0
 
-Install the battle skill in `/home/agent/.agents/skills/<name>/SKILL.md`. From `/workspace`, the first turn starts with `codex exec --json` and a prompt prefixed with `$<name>`. Resume with `codex exec resume "$thread_id" --json` and the new message, using the same working directory. Pass `-C /workspace` on first turns. The pinned resume subcommand uses its existing working directory.
+Install the chat skill in `/home/agent/.agents/skills/<name>/SKILL.md`. From `/workspace`, the first turn starts with `codex exec --json` and a prompt prefixed with `$<name>`. Resume with `codex exec resume "$thread_id" --json` and the new message, using the same working directory. Pass `-C /workspace` on first turns. The pinned resume subcommand uses its existing working directory.
 
 Both commands configure a dedicated Responses provider pointed at the gateway, with `supports_websockets=false`. The pinned CLI otherwise attempts WebSockets before falling back to HTTP. The provider uses the sandbox’s `OPENAI_API_KEY`, which contains only the short-lived gateway token.
 

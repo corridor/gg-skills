@@ -1,4 +1,4 @@
-import type { BattleEvent } from "../api";
+import type { ChatEvent } from "../api";
 
 export type TextItem = { type: "text"; key: string; text: string; streaming: boolean };
 export type ToolStatus = "running" | "ok" | "error";
@@ -29,9 +29,9 @@ function strings(v: unknown): Record<string, string> {
 /**
  * One side's events, in order, as what the answer shows: text blocks (streamed text grows in place until its
  * whole message arrives) and tool steps (a call, then its result). Results pair with calls by call_id; older
- * battles have none, so a result then closes the earliest call still running.
+ * chats have none, so a result then closes the earliest call still running.
  */
-export function buildTimeline(events: BattleEvent[]): TimelineItem[] {
+export function buildTimeline(events: ChatEvent[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const byCall = new Map<string, ToolItem>();
   const noteCalls = new Set<string>();

@@ -1,5 +1,5 @@
 import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
-import { battleFileUrl, type Side } from "../api";
+import { chatFileUrl, type Side } from "../api";
 import { bundlePage } from "./bundle";
 import { fence, fileKind, hasSourceView, langOf } from "./files";
 
@@ -9,7 +9,7 @@ const FileView = lazy(() => import("./FileViews").then((m) => ({ default: m.File
 const MAX_TEXT_CHARS = 400_000;
 
 type Props = {
-  battleId: string;
+  chatId: string;
   side: Side;
   path: string;
   files: string[];
@@ -50,7 +50,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 /** The page at `path` with its own styles, scripts and images inlined, ready for a frame that can load nothing. */
-function useBundledPage(battleId: string, side: Side, path: string, files: string[], enabled: boolean): Text {
+function useBundledPage(chatId: string, side: Side, path: string, files: string[], enabled: boolean): Text {
   const [page, setPage] = useState<Text>({ state: "loading" });
   const fileList = files.join("\n");
   useEffect(() => {
@@ -58,7 +58,7 @@ function useBundledPage(battleId: string, side: Side, path: string, files: strin
     let live = true;
     setPage({ state: "loading" });
     const get = (p: string) =>
-      fetch(battleFileUrl(battleId, side, p), { credentials: "same-origin" }).then((r) =>
+      fetch(chatFileUrl(chatId, side, p), { credentials: "same-origin" }).then((r) =>
         r.ok ? r : Promise.reject(new Error(String(r.status))),
       );
     bundlePage(path, fileList.split("\n"), {
@@ -73,7 +73,7 @@ function useBundledPage(battleId: string, side: Side, path: string, files: strin
     return () => {
       live = false;
     };
-  }, [battleId, side, path, fileList, enabled]);
+  }, [chatId, side, path, fileList, enabled]);
   return page;
 }
 
@@ -89,8 +89,8 @@ export function withBase(html: string, fileUrl: string): string {
 }
 
 /** A side panel that previews a file an answer made: rendered, or as highlighted source. */
-export function FileCanvas({ battleId, side, path, files, previewBase, onSelect, onClose }: Props) {
-  const url = battleFileUrl(battleId, side, path);
+export function FileCanvas({ chatId, side, path, files, previewBase, onSelect, onClose }: Props) {
+  const url = chatFileUrl(chatId, side, path);
   // The preview frame has no origin, so the browser sends it no cookie: its page, scripts and styles load
   // through the signed link, where relative paths resolve to the answer's other files.
   const frameUrl = previewBase ? `${previewBase}/${path.split("/").map(encodeURIComponent).join("/")}` : url;
@@ -104,7 +104,7 @@ export function FileCanvas({ battleId, side, path, files, previewBase, onSelect,
   const previewHtml = kind === "html" && !showCode;
   const needsText = showCode || kind === "markdown";
   const fileText = useFileText(url, needsText);
-  const page = useBundledPage(battleId, side, path, files, previewHtml);
+  const page = useBundledPage(chatId, side, path, files, previewHtml);
   const text = previewHtml ? page : fileText;
   const closeRef = useRef<HTMLButtonElement>(null);
 

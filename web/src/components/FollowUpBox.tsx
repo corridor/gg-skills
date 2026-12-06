@@ -3,22 +3,22 @@ import { ApiError, sendFollowUp, signIn } from "../api";
 import { errorMessage } from "../pages/StartPage";
 
 type Props = {
-  battleId: string;
-  /** Called after the follow-up is accepted; the page refetches the battle, which is now running. */
+  chatId: string;
+  /** Called after the follow-up is accepted; the page refetches the chat, which is now running. */
   onSent: () => void;
-  /** Called when the battle changed under us (e.g. it was voted on); the page refetches it. */
+  /** Called when the chat changed under us (e.g. it was voted on); the page refetches it. */
   onConflict: () => void;
 };
 
 function followUpError(e: unknown): string {
   if (e instanceof ApiError) {
-    if (e.status === 409 && e.code === "follow_up_closed") return "Follow-ups are closed for this battle.";
+    if (e.status === 409 && e.code === "follow_up_closed") return "Follow-ups are closed for this chat.";
     if (e.status === 429) return "You've reached today's limit.";
   }
   return errorMessage(e);
 }
 
-export function FollowUpBox({ battleId, onSent, onConflict }: Props) {
+export function FollowUpBox({ chatId, onSent, onConflict }: Props) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,7 +31,7 @@ export function FollowUpBox({ battleId, onSent, onConflict }: Props) {
     setBusy(true);
     setError(null);
     try {
-      await sendFollowUp(battleId, text.trim());
+      await sendFollowUp(chatId, text.trim());
       setText("");
       onSent();
     } catch (err) {
@@ -86,7 +86,7 @@ export function FollowUpBox({ battleId, onSent, onConflict }: Props) {
           {error}
         </p>
       )}
-      <p className="fine centered">Both answers get the same follow-up. Voting ends the battle.</p>
+      <p className="fine centered">Both answers get the same follow-up. Voting ends the chat.</p>
     </form>
   );
 }

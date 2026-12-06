@@ -1,4 +1,4 @@
-"""Fixtures shared by the battle runner tests."""
+"""Fixtures shared by the chat runner tests."""
 
 import uuid
 from collections.abc import AsyncIterator
@@ -9,7 +9,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from ggskills.catalog.store import save_files
-from ggskills.db.models import Battle, Skill, SkillVersion, User
+from ggskills.db.models import Chat, Skill, SkillVersion, User
 
 SKILL = "frontend-design"
 TASK = "Build a landing page"
@@ -23,7 +23,7 @@ async def maker(engine: AsyncEngine) -> AsyncIterator[async_sessionmaker[AsyncSe
 
 @pytest_asyncio.fixture
 async def seed(maker: async_sessionmaker[AsyncSession]):
-    """Commits a battle (the runner uses its own sessions) and deletes everything it made afterwards."""
+    """Commits a chat (the runner uses its own sessions) and deletes everything it made afterwards."""
     made: list[tuple[uuid.UUID, uuid.UUID, uuid.UUID]] = []
 
     async def _seed(*, skill_side: str) -> uuid.UUID:
@@ -47,7 +47,7 @@ async def seed(maker: async_sessionmaker[AsyncSession]):
             s.add(version)
             await s.flush()
             await save_files(s, version.id, SKILL_FILES)
-            battle = Battle(
+            chat = Chat(
                 user_id=user.id,
                 skill_version_id=version.id,
                 harness="fake",
@@ -58,16 +58,16 @@ async def seed(maker: async_sessionmaker[AsyncSession]):
                 status="running",
                 started_at=datetime.now(UTC),
             )
-            s.add(battle)
+            s.add(chat)
             await s.commit()
-            made.append((battle.id, skill.id, user.id))
-            return battle.id
+            made.append((chat.id, skill.id, user.id))
+            return chat.id
 
     yield _seed
 
     async with maker() as s:
-        for battle_id, skill_id, user_id in made:
-            await s.execute(delete(Battle).where(Battle.id == battle_id))
+        for chat_id, skill_id, user_id in made:
+            await s.execute(delete(Chat).where(Chat.id == chat_id))
             await s.execute(delete(Skill).where(Skill.id == skill_id))
             await s.execute(delete(User).where(User.id == user_id))
         await s.commit()

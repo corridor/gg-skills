@@ -17,7 +17,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, REAL, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -124,21 +124,21 @@ class SkillFile(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
-class Battle(Base):
-    __tablename__ = "battles"
+class Chat(Base):
+    __tablename__ = "chats"
     __table_args__ = (
-        CheckConstraint(_in("skill_side", ("a", "b")), name="battles_skill_side_check"),
+        CheckConstraint(_in("skill_side", ("a", "b")), name="chats_skill_side_check"),
         CheckConstraint(
-            _in("status", ("queued", "running", "ready", "voted", "void", "auto")), name="battles_status_check"
+            _in("status", ("queued", "running", "ready", "voted", "void", "auto")), name="chats_status_check"
         ),
-        CheckConstraint("vote IS NULL OR " + _in("vote", ("a", "b", "tie", "bad")), name="battles_vote_check"),
+        CheckConstraint("vote IS NULL OR " + _in("vote", ("a", "b", "tie", "bad")), name="chats_vote_check"),
         CheckConstraint(
-            "result IS NULL OR " + _in("result", ("skill", "baseline", "tie", "bad")), name="battles_result_check"
+            "result IS NULL OR " + _in("result", ("skill", "baseline", "tie", "bad")), name="chats_result_check"
         ),
         CheckConstraint(
-            "result_source IS NULL OR " + _in("result_source", ("vote", "auto")), name="battles_result_source_check"
+            "result_source IS NULL OR " + _in("result_source", ("vote", "auto")), name="chats_result_source_check"
         ),
-        CheckConstraint(_in("billing", ("corridor", "chatgpt")), name="battles_billing_check"),
+        CheckConstraint(_in("billing", ("corridor", "chatgpt")), name="chats_billing_check"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -164,19 +164,19 @@ class Battle(Base):
     sessions: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
     harness_versions: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
     hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
-    # set once the battle's sandboxes are shut down; follow-ups are possible only while it is null
+    # set once the chat's sandboxes are shut down; follow-ups are possible only while it is null
     sandboxes_closed_at: Mapped[datetime | None]
     # who pays for the model calls: Corridor's API key, or the visitor's ChatGPT plan (Codex only)
     billing: Mapped[str] = mapped_column(String, default="corridor", server_default="corridor")
     created_at: Mapped[datetime] = _created_at()
 
 
-class BattleEvent(Base):
-    __tablename__ = "battle_events"
-    __table_args__ = (Index("ix_battle_events_battle_id_id", "battle_id", "id"),)
+class ChatEvent(Base):
+    __tablename__ = "chat_events"
+    __table_args__ = (Index("ix_chat_events_chat_id_id", "chat_id", "id"),)
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
-    battle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("battles.id", ondelete="CASCADE"))
+    chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"))
     side: Mapped[str] = mapped_column(String)
     turn: Mapped[int] = mapped_column(Integer)
     kind: Mapped[str] = mapped_column(String)
@@ -185,10 +185,10 @@ class BattleEvent(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
-class BattleFile(Base):
-    __tablename__ = "battle_files"
+class ChatFile(Base):
+    __tablename__ = "chat_files"
 
-    battle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("battles.id", ondelete="CASCADE"), primary_key=True)
+    chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), primary_key=True)
     side: Mapped[str] = mapped_column(String, primary_key=True)
     path: Mapped[str] = mapped_column(String, primary_key=True)
     size: Mapped[int] = mapped_column(BigInteger)
@@ -196,29 +196,29 @@ class BattleFile(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
-class BattleFollowup(Base):
-    """A follow-up message sent to both sides of a battle; the worker claims queued ones like battles."""
+class ChatFollowup(Base):
+    """A follow-up message sent to both sides of a chat; the worker claims queued ones like chats."""
 
-    __tablename__ = "battle_followups"
+    __tablename__ = "chat_followups"
     __table_args__ = (
-        CheckConstraint(_in("status", ("queued", "running", "done")), name="battle_followups_status_check"),
-        Index("ix_battle_followups_status_created_at", "status", "created_at"),
+        CheckConstraint(_in("status", ("queued", "running", "done")), name="chat_followups_status_check"),
+        Index("ix_chat_followups_status_created_at", "status", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
-    battle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("battles.id", ondelete="CASCADE"), index=True)
+    chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), index=True)
     turn: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String, default="queued", server_default="queued")
     created_at: Mapped[datetime] = _created_at()
 
 
-class BattleClosure(Base):
-    """Asks the worker that holds a battle's sandboxes to shut them down (written when the visitor votes)."""
+class ChatClosure(Base):
+    """Asks the worker that holds a chat's sandboxes to shut them down (written when the visitor votes)."""
 
-    __tablename__ = "battle_closures"
+    __tablename__ = "chat_closures"
 
-    battle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("battles.id", ondelete="CASCADE"), primary_key=True)
+    chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), primary_key=True)
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -257,7 +257,7 @@ class GatewayToken(Base):
     __table_args__ = (CheckConstraint(_in("side", ("a", "b")), name="gateway_tokens_side_check"),)
 
     token_hash: Mapped[str] = mapped_column(String, primary_key=True)
-    battle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("battles.id", ondelete="CASCADE"), index=True)
+    chat_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("chats.id", ondelete="CASCADE"), index=True)
     side: Mapped[str] = mapped_column(String)
     expires_at: Mapped[datetime]
     revoked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
@@ -265,10 +265,39 @@ class GatewayToken(Base):
     output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     cache_read_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     upstream_errors: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
-    # the visitor's ChatGPT plan hit its usage limit on this token (ChatGPT-billed battles)
+    # the visitor's ChatGPT plan hit its usage limit on this token (ChatGPT-billed chats)
     plan_limited: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
-    # the visitor ran out of their daily budget on this token (Corridor-billed battles)
+    # the visitor ran out of their daily budget on this token (Corridor-billed chats)
     budget_limited: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     skill_loaded: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     token_cap: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class SkillEmbedding(Base):
+    """A skill's meaning as a vector, for the skill finder's search. Recomputed when the text or the model changes."""
+
+    __tablename__ = "skill_embeddings"
+
+    skill_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("skills.id", ondelete="CASCADE"), primary_key=True)
+    model: Mapped[str] = mapped_column(String)
+    # SHA-256 of the embedded text, so a changed description is re-embedded
+    text_hash: Mapped[str] = mapped_column(String)
+    vector: Mapped[list[float]] = mapped_column(ARRAY(REAL))
+    created_at: Mapped[datetime] = _created_at()
+
+
+class FinderCall(Base):
+    """One skill-finder request: who asked, and the model tokens it cost Corridor."""
+
+    __tablename__ = "finder_calls"
+    __table_args__ = (Index("ix_finder_calls_user_id_created_at", "user_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    # the model the agent used, or "" when it fell back to plain search
+    model: Mapped[str] = mapped_column(String)
+    input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+    cache_read_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
+    output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     created_at: Mapped[datetime] = _created_at()
