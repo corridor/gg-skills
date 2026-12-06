@@ -1,0 +1,99 @@
+/*
+ * Paper: GG Playground's own look. Warm paper, ink-black text, one red accent, a serif for headlines;
+ * at night, deep black with warm off-white text and the same accent, lifted.
+ * It re-points the shared tokens, so every page picks it up. Loaded after corridor-tokens.css.
+ */
+:root {
+  --font-family-primary: "Inter", system-ui, sans-serif;
+  --font-family-display: "Instrument Serif", Georgia, serif;
+
+  /* the accent as a mark or a large headline; --primary-base is its darker form, readable as small text */
+  --paper-accent: #e5482d;
+  /* the three colours a letter passes through as it is written: the accent, amber, plum */
+  --prism-1: #e5482d;
+  --prism-2: #d9861f;
+  --prism-3: #b8417e;
+
+  --primary-lowest: #fbebe6;
+  --primary-lower: #f4d0c5;
+  --primary-low: #a32e18;
+  --primary-base: #b8361e;
+  --primary-high: #962812;
+  --primary-higher: #7a200e;
+
+  --surface-lowest: #fffdf8;
+  --surface-low: #f6f3ec;
+  --surface-medium: #f1ece0;
+  --surface-high: #e9e3d5;
+  --surface-highest: #e9e3d5;
+  --surface-disabled: #f1ece0;
+  --surface-contrast: #1c1b18;
+  --surface-hover: rgb(60 45 20 / 5%);
+  --surface-pressed: rgb(60 45 20 / 9%);
+  --surface-selected: #f3eee2;
+
+  --text-high: #1c1b18;
+  --text-medium: #4f4b43;
+  --text-low: #6e695e;
+  --text-disabled: #a8a294;
+  --text-contrast: #fffdf8;
+
+  --icon-low: #6e695e;
+  --icon-medium: #4f4b43;
+  --icon-high: #1c1b18;
+
+  --outline-lowest: #eee9de;
+  --outline-low: #e4dfd3;
+  --outline-medium: #d4cdbd;
+  --outline-high: #b3ad9f;
+
+  --shadow-color: #3c2d14;
+  --shadow-flyout: 0 12px 32px -12px rgb(60 45 20 / 28%);
+  --shadow-paper: 0 1px 0 #e4dfd3, 0 18px 40px -24px rgb(60 45 20 / 25%);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --paper-accent: #ff6b4f;
+  --prism-1: #ff6b4f;
+  --prism-2: #f2a541;
+  --prism-3: #e07ab0;
+
+  --primary-lowest: #2a1611;
+  --primary-lower: #4a2419;
+  --primary-low: #ff9479;
+  --primary-base: #ff7a5c;
+  --primary-high: #ff9d85;
+  --primary-higher: #ffc2b3;
+
+  --surface-lowest: #121212;
+  --surface-low: #050505;
+  --surface-medium: #1b1b1b;
+  --surface-high: #262626;
+  --surface-highest: #2e2e2e;
+  --surface-disabled: #1b1b1b;
+  --surface-contrast: #ece8df;
+  --surface-hover: rgb(255 250 240 / 5%);
+  --surface-pressed: rgb(255 250 240 / 9%);
+  --surface-selected: #1e1b17;
+
+  --text-high: #ece8df;
+  --text-medium: #b8b2a6;
+  --text-low: #8e897e;
+  --text-disabled: #5c5850;
+  --text-contrast: #050505;
+
+  --icon-low: #8e897e;
+  --icon-medium: #b8b2a6;
+  --icon-high: #ece8df;
+
+  --outline-lowest: #1d1d1d;
+  --outline-low: #282828;
+  --outline-medium: #383838;
+  --outline-high: #57534c;
+
+  --shadow-color: #000;
+  --shadow-flyout: 0 16px 40px -12px rgb(0 0 0 / 70%);
+  --shadow-paper: 0 1px 0 #1d1d1d, 0 24px 48px -28px rgb(0 0 0 / 90%);
+}
