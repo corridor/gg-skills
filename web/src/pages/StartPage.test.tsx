@@ -15,6 +15,7 @@ const skill: Skill = {
   category: null,
   description: null,
   example_tasks: [],
+  stars: 3,
   source_url: "https://github.com/org/alpha",
 };
 const options: Options = {
@@ -28,14 +29,16 @@ type Handler = (url: string, init?: RequestInit) => Reply;
 const json = ({ status, body }: Reply) =>
   new Response(body === undefined ? null : JSON.stringify(body), { status });
 
-function mockApi(onBattle: Handler, extra: Record<string, Reply> = {}) {
+function mockApi(onChat: Handler, extra: Record<string, Reply> = {}) {
   const calls: string[] = [];
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${url.split("?")[0]}`;
     calls.push(key);
-    if (key === "POST /api/battles") return json(onBattle(url, init));
+    if (key === "POST /api/chats") return json(onChat(url, init));
     if (extra[key]) return json(extra[key]);
-    if (key === "GET /api/skills") return json({ status: 200, body: [skill] });
+    if (key === "GET /api/skill-categories") return json({ status: 200, body: { total: 1, categories: [] } });
+    if (key === "POST /api/skills/recommend")
+      return json({ status: 200, body: { skills: [{ ...skill, reason: "Fits the task." }] } });
     if (key === "GET /api/options") return json({ status: 200, body: options });
     return json({ status: 404 });
   });
@@ -52,13 +55,13 @@ function renderStart(
     chatgpt_welcome_pending: false,
   },
 ) {
-  const ctx = { me, refreshMe: vi.fn(), refreshBattles: vi.fn() };
+  const ctx = { me, refreshMe: vi.fn(), refreshChats: vi.fn() };
   render(
     <MemoryRouter>
       <Routes>
         <Route element={<Outlet context={ctx} />}>
           <Route index element={<StartPage />} />
-          <Route path="b/:id" element={<p>battle page</p>} />
+          <Route path="c/:id" element={<p>chat page</p>} />
         </Route>
       </Routes>
     </MemoryRouter>,
@@ -68,7 +71,10 @@ function renderStart(
 
 async function submitTask() {
   await userEvent.type(await screen.findByLabelText("Task"), "Build X");
-  await userEvent.click(screen.getByRole("button", { name: "Start battle" }));
+  await userEvent.click(screen.getByRole("button", { name: "Find skills" }));
+  const [firstSkill] = await screen.findAllByRole("button", { name: /^Use / });
+  await userEvent.click(firstSkill);
+  await userEvent.click(await screen.findByRole("button", { name: "Start chat →" }));
 }
 
 afterEach(() => {
@@ -84,7 +90,7 @@ test("a 401 on submit sends the browser to GitHub sign-in", async () => {
   expect(api.GITHUB_LOGIN_URL).toBe("/auth/github/login");
 });
 
-test("403 consent_required shows the dialog; I agree posts consent, retries and opens the battle", async () => {
+test("403 consent_required shows the dialog; I agree posts consent, retries and opens the chat", async () => {
   let attempts = 0;
   const calls = mockApi(
     () =>
@@ -95,16 +101,17 @@ test("403 consent_required shows the dialog; I agree posts consent, retries and 
   );
   const ctx = renderStart();
   await submitTask();
-  const dialog = await screen.findByRole("dialog", { name: "Before your first battle" });
+  const dialog = await screen.findByRole("dialog", { name: "Before your first chat" });
   expect(dialog).toHaveTextContent(
     "Your task and both answers are made public after you vote. Don't paste secrets.",
   );
   await userEvent.click(screen.getByRole("button", { name: "I agree" }));
-  expect(await screen.findByText("battle page")).toBeInTheDocument();
+  expect(await screen.findByText("chat page")).toBeInTheDocument();
   expect(calls.filter((c) => c.startsWith("POST"))).toEqual([
-    "POST /api/battles",
+    "POST /api/skills/recommend",
+    "POST /api/chats",
     "POST /api/me/consent",
-    "POST /api/battles",
+    "POST /api/chats",
   ]);
   expect(ctx.refreshMe).toHaveBeenCalled();
 });
@@ -115,8 +122,8 @@ test.each([
     { error: "moderation", reason: "That asks for something harmful." },
     "That asks for something harmful.",
   ],
-  [429, { error: "daily_limit" }, "You've reached today's battle limit."],
-  [503, { error: "paused" }, "Battles are paused for today. Please try again tomorrow."],
+  [429, { error: "daily_limit" }, "You've reached today's chat limit."],
+  [503, { error: "paused" }, "Chats are paused for today. Please try again tomorrow."],
   [
     503,
     { error: "moderation_unavailable" },

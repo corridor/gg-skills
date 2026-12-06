@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { BrowserRouter, Outlet, Route, Routes } from "react-router";
-import { type BattleSummary, getMe, getMyBattles, logout, type Me } from "./api";
+import { type ChatSummary, getMe, getMyChats, logout, type Me } from "./api";
 import { ChatGPTWelcome } from "./components/ChatGPTConnect";
 import { Sidebar } from "./components/Sidebar";
-import { BattlePage } from "./pages/BattlePage";
+import { ChatPage } from "./pages/ChatPage";
 import { LeaderboardPage } from "./pages/LeaderboardPage";
+import { LibraryPage } from "./pages/LibraryPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { StartPage } from "./pages/StartPage";
 
@@ -13,33 +14,33 @@ export type ShellContext = {
   signOut: () => void;
   onDisconnect: () => void;
   refreshMe: () => void;
-  refreshBattles: () => void;
+  refreshChats: () => void;
 };
 
 function Shell() {
   const [me, setMe] = useState<Me | null>(null);
-  const [battles, setBattles] = useState<BattleSummary[]>([]);
+  const [chats, setChats] = useState<ChatSummary[]>([]);
 
   const refreshMe = useCallback(() => {
     getMe()
       .then(setMe)
       .catch(() => setMe(null));
   }, []);
-  const refreshBattles = useCallback(() => {
-    getMyBattles()
-      .then(setBattles)
-      .catch(() => setBattles([]));
+  const refreshChats = useCallback(() => {
+    getMyChats()
+      .then(setChats)
+      .catch(() => setChats([]));
   }, []);
 
   useEffect(() => {
     refreshMe();
-    refreshBattles();
-  }, [refreshMe, refreshBattles]);
+    refreshChats();
+  }, [refreshMe, refreshChats]);
 
   const signOut = () => {
     logout().finally(() => {
       setMe(null);
-      setBattles([]);
+      setChats([]);
     });
   };
 
@@ -48,9 +49,9 @@ function Shell() {
 
   return (
     <div className="shell">
-      <Sidebar me={me} battles={battles} onSignOut={signOut} onDisconnect={onDisconnect} />
+      <Sidebar me={me} chats={chats} onSignOut={signOut} onDisconnect={onDisconnect} />
       <main className="content">
-        <Outlet context={{ me, signOut, onDisconnect, refreshMe, refreshBattles } satisfies ShellContext} />
+        <Outlet context={{ me, signOut, onDisconnect, refreshMe, refreshChats } satisfies ShellContext} />
       </main>
       {me?.chatgpt_welcome_pending && (
         <ChatGPTWelcome
@@ -67,7 +68,8 @@ export default function App() {
       <Routes>
         <Route element={<Shell />}>
           <Route index element={<StartPage />} />
-          <Route path="b/:id" element={<BattlePage />} />
+          <Route path="c/:id" element={<ChatPage />} />
+          <Route path="library" element={<LibraryPage />} />
           <Route path="leaderboard" element={<LeaderboardPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
