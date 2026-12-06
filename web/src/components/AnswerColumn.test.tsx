@@ -1,9 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { BattleEvent } from "../api";
+import type { ChatEvent } from "../api";
 import { AnswerColumn } from "./AnswerColumn";
 
-const ev = (id: number, kind: string, payload: Record<string, unknown>): BattleEvent => ({
+const ev = (id: number, kind: string, payload: Record<string, unknown>): ChatEvent => ({
   id,
   side: "a",
   turn: 1,
@@ -25,7 +25,7 @@ test("shows text and tool steps in order, with inputs and output on demand", asy
   expect(paras).toEqual(["First paragraph.", "Second paragraph."]);
   const step = screen.getByRole("button", { name: /Ran ls/ });
   expect(step).toHaveAttribute("aria-expanded", "false");
-  expect(screen.getByRole("img", { name: "Succeeded" })).toBeInTheDocument();
+  expect(screen.queryByText("failed")).not.toBeInTheDocument();
   await userEvent.click(step);
   expect(step).toHaveAttribute("aria-expanded", "true");
   expect(await screen.findByText("ls -la")).toBeInTheDocument();
@@ -43,7 +43,7 @@ test("streams text in place and folds long runs of steps", async () => {
   expect(screen.getByText("step 5")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Show 2 earlier steps" }));
   expect(screen.getByText("step 0")).toBeInTheDocument();
-  expect(screen.getAllByRole("img", { name: "Running" })).toHaveLength(6);
+  expect(screen.getAllByRole("button", { name: /^Ran step/ })).toHaveLength(6);
 });
 
 test("opens files from the file list and from the step that wrote them", async () => {
@@ -75,5 +75,38 @@ test("opens files from the file list and from the step that wrote them", async (
 test("shows the tag and working state", () => {
   render(<AnswerColumn {...base} events={[]} files={[]} tag="no skill" working />);
   expect(screen.getByText("no skill")).toBeInTheDocument();
-  expect(screen.getByText("Working…")).toBeInTheDocument();
+  expect(screen.getByRole("img", { name: "Working" })).toBeInTheDocument();
+});
+
+test("a failed step says so, and text before a later step is quieter commentary", async () => {
+  const events = [
+    ev(1, "text", { text: "Let me look." }),
+    ev(2, "tool_call", { tool: "Bash", summary: "cat x", call_id: "t1", input: { command: "cat x" } }),
+    ev(3, "tool_result", { is_error: true, call_id: "t1", output: "No such file" }),
+    ev(4, "text", { text: "The file is missing." }),
+  ];
+  render(<AnswerColumn {...base} events={events} files={[]} />);
+  expect(screen.getByText("failed")).toBeInTheDocument();
+  expect((await screen.findByText("Let me look.")).closest(".answer-text")).toHaveClass("commentary");
+  expect(screen.getByText("The file is missing.").closest(".answer-text")).not.toHaveClass("commentary");
+});
+
+test("shows the answer's images: inline where the text points to them, the rest as a strip", async () => {
+  const opened: string[] = [];
+  const events = [ev(1, "text", { text: "Here it is:\n\n![Revenue](revenue.png)" })];
+  render(
+    <AnswerColumn
+      {...base}
+      events={events}
+      files={["revenue.png", "plots/costs.png", "report.md"]}
+      fileUrl={(p) => `/f/${p}`}
+      onOpenFile={(p) => opened.push(p)}
+    />,
+  );
+  expect(await screen.findByRole("img", { name: "Revenue" })).toHaveAttribute("src", "/f/revenue.png");
+  const strip = screen.getByRole("list", { name: "Images" });
+  const thumbs = Array.from(strip.querySelectorAll("img")).map((i) => i.getAttribute("src"));
+  expect(thumbs).toEqual(["/f/plots/costs.png"]); // revenue.png is already shown inline
+  await userEvent.click(screen.getByRole("button", { name: "Open plots/costs.png" }));
+  expect(opened).toEqual(["plots/costs.png"]);
 });

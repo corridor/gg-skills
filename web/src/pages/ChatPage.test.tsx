@@ -1,22 +1,22 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router";
-import type { Battle, BattleEvent, StreamStatus } from "../api";
+import type { Chat, ChatEvent, StreamStatus } from "../api";
 import * as api from "../api";
-import { BattlePage } from "./BattlePage";
+import { ChatPage } from "./ChatPage";
 
 vi.mock("../api", async (orig) => ({
   ...(await orig<typeof import("../api")>()),
-  getBattle: vi.fn(),
-  voteBattle: vi.fn(),
-  createBattle: vi.fn(),
-  openBattleStream: vi.fn(),
+  getChat: vi.fn(),
+  voteChat: vi.fn(),
+  createChat: vi.fn(),
+  openChatStream: vi.fn(),
   giveConsent: vi.fn(),
   signIn: vi.fn(),
   sendFollowUp: vi.fn(),
 }));
 
-const ev = (id: number, side: "a" | "b", kind: string, payload: Record<string, unknown>): BattleEvent => ({
+const ev = (id: number, side: "a" | "b", kind: string, payload: Record<string, unknown>): ChatEvent => ({
   id,
   side,
   turn: 1,
@@ -24,7 +24,7 @@ const ev = (id: number, side: "a" | "b", kind: string, payload: Record<string, u
   payload,
 });
 
-const battle = (over: Partial<Battle> = {}): Battle => ({
+const chat = (over: Partial<Chat> = {}): Chat => ({
   id: "b1",
   status: "ready",
   queue_position: 0,
@@ -53,26 +53,26 @@ const battle = (over: Partial<Battle> = {}): Battle => ({
   ...over,
 });
 
-let emit: { event: (e: BattleEvent) => void; status: (s: StreamStatus) => void; error: () => void };
+let emit: { event: (e: ChatEvent) => void; status: (s: StreamStatus) => void; error: () => void };
 const close = vi.fn();
 
 beforeEach(() => {
-  vi.mocked(api.openBattleStream).mockImplementation((_id, onEvent, onStatus, onError) => {
+  vi.mocked(api.openChatStream).mockImplementation((_id, onEvent, onStatus, onError) => {
     emit = { event: onEvent, status: onStatus, error: () => onError?.() };
     return close;
   });
 });
 afterEach(() => vi.resetAllMocks());
 
-const waitForStream = () => waitFor(() => expect(api.openBattleStream).toHaveBeenCalled());
+const waitForStream = () => waitFor(() => expect(api.openChatStream).toHaveBeenCalled());
 
 function renderPage() {
-  const ctx = { me: { login: "ann", consented: true }, refreshMe: vi.fn(), refreshBattles: vi.fn() };
+  const ctx = { me: { login: "ann", consented: true }, refreshMe: vi.fn(), refreshChats: vi.fn() };
   render(
-    <MemoryRouter initialEntries={["/b/b1"]}>
+    <MemoryRouter initialEntries={["/c/b1"]}>
       <Routes>
         <Route element={<Outlet context={ctx} />}>
-          <Route path="b/:id" element={<BattlePage />} />
+          <Route path="c/:id" element={<ChatPage />} />
           <Route path="/" element={<p>start page</p>} />
         </Route>
       </Routes>
@@ -82,7 +82,7 @@ function renderPage() {
 }
 
 test("shows vote row when can_vote", async () => {
-  vi.mocked(api.getBattle).mockResolvedValue(battle());
+  vi.mocked(api.getChat).mockResolvedValue(chat());
   renderPage();
   expect(await screen.findByText("Which is better?")).toBeInTheDocument();
   expect(screen.getByText("Claude Code · Sonnet 5.5")).toBeInTheDocument();
@@ -93,9 +93,9 @@ test("shows vote row when can_vote", async () => {
 });
 
 test("after voting shows tags and outcome and hides vote row and follow-up box", async () => {
-  vi.mocked(api.getBattle).mockResolvedValue(battle());
-  vi.mocked(api.voteBattle).mockResolvedValue(
-    battle({
+  vi.mocked(api.getChat).mockResolvedValue(chat());
+  vi.mocked(api.voteChat).mockResolvedValue(
+    chat({
       status: "voted",
       can_vote: false,
       can_follow_up: false,
@@ -114,15 +114,15 @@ test("after voting shows tags and outcome and hides vote row and follow-up box",
   expect(screen.getByText("no skill")).toBeInTheDocument();
   expect(screen.getByText("The skill won this one.")).toBeInTheDocument();
   expect(screen.getByText(/Answer A had frontend-design, answer B had no skill\./)).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "New battle" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "New chat" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Leaderboard" })).toBeInTheDocument();
   expect(screen.queryByText("Which is better?")).not.toBeInTheDocument();
   expect(screen.queryByPlaceholderText("Ask both a follow-up…")).not.toBeInTheDocument();
 });
 
 test("queued shows queue position", async () => {
-  vi.mocked(api.getBattle).mockResolvedValue(
-    battle({ status: "queued", queue_position: 2, can_vote: false, events: [], files: { a: [], b: [] } }),
+  vi.mocked(api.getChat).mockResolvedValue(
+    chat({ status: "queued", queue_position: 2, can_vote: false, events: [], files: { a: [], b: [] } }),
   );
   renderPage();
   expect(await screen.findByText("Waiting for a free sandbox · 2 ahead of you")).toBeInTheDocument();
@@ -130,8 +130,8 @@ test("queued shows queue position", async () => {
 });
 
 test("streamed events are deduped by id", async () => {
-  vi.mocked(api.getBattle).mockResolvedValue(
-    battle({
+  vi.mocked(api.getChat).mockResolvedValue(
+    chat({
       status: "running",
       can_vote: false,
       events: [ev(1, "a", "text", { text: "Alpha answer" })],
@@ -151,9 +151,9 @@ test("streamed events are deduped by id", async () => {
 });
 
 test("a ready status refetches so voting opens", async () => {
-  vi.mocked(api.getBattle)
-    .mockResolvedValueOnce(battle({ status: "running", can_vote: false }))
-    .mockResolvedValueOnce(battle());
+  vi.mocked(api.getChat)
+    .mockResolvedValueOnce(chat({ status: "running", can_vote: false }))
+    .mockResolvedValueOnce(chat());
   renderPage();
   await screen.findByText("Alpha answer");
   expect(screen.queryByText("Which is better?")).not.toBeInTheDocument();
@@ -162,11 +162,11 @@ test("a ready status refetches so voting opens", async () => {
   expect(await screen.findByText("Which is better?")).toBeInTheDocument();
 });
 
-test("a final status from the stream refetches the battle for the reveal", async () => {
-  vi.mocked(api.getBattle)
-    .mockResolvedValueOnce(battle())
+test("a final status from the stream refetches the chat for the reveal", async () => {
+  vi.mocked(api.getChat)
+    .mockResolvedValueOnce(chat())
     .mockResolvedValueOnce(
-      battle({
+      chat({
         status: "voted",
         can_vote: false,
         vote: "tie",
@@ -184,7 +184,7 @@ test("a final status from the stream refetches the battle for the reveal", async
 });
 
 test("a dropped connection shows a quiet notice until events resume", async () => {
-  vi.mocked(api.getBattle).mockResolvedValue(battle({ status: "running", can_vote: false }));
+  vi.mocked(api.getChat).mockResolvedValue(chat({ status: "running", can_vote: false }));
   renderPage();
   await screen.findByText("Alpha answer");
   await waitForStream();
@@ -194,9 +194,9 @@ test("a dropped connection shows a quiet notice until events resume", async () =
   expect(screen.queryByText("Connection lost. Reconnecting…")).not.toBeInTheDocument();
 });
 
-test("auto battles explain which answer didn't finish", async () => {
-  vi.mocked(api.getBattle).mockResolvedValue(
-    battle({
+test("auto chats explain which answer didn't finish", async () => {
+  vi.mocked(api.getChat).mockResolvedValue(
+    chat({
       status: "auto",
       can_vote: false,
       failure_side: "b",
@@ -206,61 +206,61 @@ test("auto battles explain which answer didn't finish", async () => {
   );
   renderPage();
   expect(
-    await screen.findByText("Answer B didn't finish (timed out), so this battle was scored automatically."),
+    await screen.findByText("Answer B didn't finish (timed out), so this chat was scored automatically."),
   ).toBeInTheDocument();
 });
 
-test("a void battle can be run again with the same settings", async () => {
-  vi.mocked(api.getBattle).mockResolvedValue(battle({ status: "void", can_vote: false }));
-  vi.mocked(api.createBattle).mockResolvedValue({ id: "b2" });
+test("a void chat can be run again with the same settings", async () => {
+  vi.mocked(api.getChat).mockResolvedValue(chat({ status: "void", can_vote: false }));
+  vi.mocked(api.createChat).mockResolvedValue({ id: "b2" });
   const ctx = renderPage();
   expect(
-    await screen.findByText("Something went wrong on our side. This battle doesn't count."),
+    await screen.findByText("Something went wrong on our side. This chat doesn't count."),
   ).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Run it again" }));
   await waitFor(() =>
-    expect(api.createBattle).toHaveBeenCalledWith({
+    expect(api.createChat).toHaveBeenCalledWith({
       skill_id: "s1",
       harness: "claude-code",
       model: "Sonnet 5.5",
       task: "Build a landing page",
     }),
   );
-  await waitFor(() => expect(ctx.refreshBattles).toHaveBeenCalled());
+  await waitFor(() => expect(ctx.refreshChats).toHaveBeenCalled());
 });
 
-test("a 409 on vote refetches the battle", async () => {
-  vi.mocked(api.getBattle).mockResolvedValue(battle());
-  vi.mocked(api.voteBattle).mockRejectedValue(new api.ApiError(409, { error: "conflict" }));
+test("a 409 on vote refetches the chat", async () => {
+  vi.mocked(api.getChat).mockResolvedValue(chat());
+  vi.mocked(api.voteChat).mockRejectedValue(new api.ApiError(409, { error: "conflict" }));
   renderPage();
   await userEvent.click(await screen.findByRole("button", { name: "Tie" }));
-  await waitFor(() => expect(api.getBattle).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(api.getChat).toHaveBeenCalledTimes(2));
 });
 
-test("the follow-up box shows only when the battle can take one", async () => {
-  vi.mocked(api.getBattle).mockResolvedValue(battle({ can_follow_up: false }));
+test("the follow-up box shows only when the chat can take one", async () => {
+  vi.mocked(api.getChat).mockResolvedValue(chat({ can_follow_up: false }));
   renderPage();
   expect(await screen.findByText("Which is better?")).toBeInTheDocument();
   expect(screen.queryByPlaceholderText("Ask both a follow-up…")).not.toBeInTheDocument();
 });
 
 test("a sent follow-up refetches and both answers show they're working on the new turn", async () => {
-  vi.mocked(api.getBattle)
-    .mockResolvedValueOnce(battle())
-    .mockResolvedValue(battle({ status: "running", turn: 2, can_vote: false, can_follow_up: false }));
+  vi.mocked(api.getChat)
+    .mockResolvedValueOnce(chat())
+    .mockResolvedValue(chat({ status: "running", turn: 2, can_vote: false, can_follow_up: false }));
   vi.mocked(api.sendFollowUp).mockResolvedValue({ turn: 2 });
   renderPage();
   await userEvent.type(await screen.findByPlaceholderText("Ask both a follow-up…"), "Add a footer");
   await userEvent.click(screen.getByRole("button", { name: "Send to both" }));
   expect(api.sendFollowUp).toHaveBeenCalledWith("b1", "Add a footer");
   // turn 1's "done" events don't count for turn 2
-  await waitFor(() => expect(screen.getAllByText("Working…")).toHaveLength(2));
+  await waitFor(() => expect(screen.getAllByRole("img", { name: "Working" })).toHaveLength(2));
   expect(screen.queryByText("Which is better?")).not.toBeInTheDocument();
 });
 
-test("a plan-limited battle links to ChatGPT usage", async () => {
-  vi.mocked(api.getBattle).mockResolvedValue(
-    battle({
+test("a plan-limited chat links to ChatGPT usage", async () => {
+  vi.mocked(api.getChat).mockResolvedValue(
+    chat({
       status: "void",
       can_vote: false,
       can_follow_up: false,
@@ -278,11 +278,11 @@ test("a plan-limited battle links to ChatGPT usage", async () => {
 });
 
 test("offers a retry if the final snapshot could not be loaded", async () => {
-  vi.mocked(api.getBattle)
-    .mockResolvedValueOnce(battle({ status: "running", can_vote: false, can_follow_up: false }))
+  vi.mocked(api.getChat)
+    .mockResolvedValueOnce(chat({ status: "running", can_vote: false, can_follow_up: false }))
     .mockRejectedValueOnce(new Error("network"))
     .mockResolvedValueOnce(
-      battle({
+      chat({
         status: "voted",
         can_vote: false,
         can_follow_up: false,
@@ -293,8 +293,8 @@ test("offers a retry if the final snapshot could not be loaded", async () => {
   await screen.findByText("Answer A");
   await waitForStream();
   act(() => emit.status({ status: "voted", queue_position: 0 }));
-  const retry = await screen.findByRole("button", { name: "Retry loading battle" });
+  const retry = await screen.findByRole("button", { name: "Retry loading chat" });
   await userEvent.click(retry);
   expect(await screen.findByText(/Answer A had frontend-design/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Retry loading battle" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry loading chat" })).toBeNull();
 });

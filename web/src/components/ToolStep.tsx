@@ -1,28 +1,34 @@
 import { lazy, type ReactElement, Suspense, useId, useState } from "react";
 import { fence, langOf } from "./files";
+import { useReveal } from "./reveal";
+import { Typed, typedRange } from "./Typed";
 import { type ToolItem, toolVerb } from "./timeline";
 
 const Markdown = lazy(() => import("./Markdown").then((m) => ({ default: m.Markdown })));
 
-type Props = { item: ToolItem; file: string | null; onOpenFile: (path: string) => void };
+type Props = {
+  item: ToolItem;
+  file: string | null;
+  onOpenFile: (path: string) => void;
+  /** Write the line out letter by letter: it appeared while the answer was being written. */
+  animate?: boolean;
+};
 
-function StatusIcon({ status }: { status: ToolItem["status"] }) {
-  if (status === "running") return <span className="tool-spinner" role="img" aria-label="Running" />;
+function Chevron({ open }: { open: boolean }) {
   return (
     <svg
-      className={`tool-status ${status}`}
-      width="14"
-      height="14"
+      className={open ? "chev open" : "chev"}
+      width="12"
+      height="12"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="2.4"
+      strokeWidth="2"
       strokeLinecap="round"
       strokeLinejoin="round"
-      role="img"
-      aria-label={status === "ok" ? "Succeeded" : "Failed"}
+      aria-hidden="true"
     >
-      {status === "ok" ? <path d="m5 12 5 5 9-10" /> : <path d="M6 6l12 12M18 6 6 18" />}
+      <path d="m9 6 6 6-6 6" />
     </svg>
   );
 }
@@ -78,10 +84,14 @@ function Input({ input }: { input: Record<string, string> }) {
   );
 }
 
-export function ToolStep({ item, file, onOpenFile }: Props) {
+export function ToolStep({ item, file, onOpenFile, animate = false }: Props) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
   const hasDetails = Object.keys(item.input).length > 0 || !!item.output;
+  const verb = toolVerb(item.tool);
+  const line = `${verb} ${item.summary}`;
+  const { shown, ages } = useReveal(line, animate);
+  const written = shown >= line.length;
   return (
     <li className={`tool-step ${item.status}`}>
       <div className="tool-line">
@@ -90,19 +100,26 @@ export function ToolStep({ item, file, onOpenFile }: Props) {
           className="tool-toggle"
           aria-expanded={hasDetails ? open : undefined}
           aria-controls={hasDetails ? detailsId : undefined}
+          aria-label={line}
           disabled={!hasDetails}
           onClick={() => setOpen((o) => !o)}
         >
-          <StatusIcon status={item.status} /> <span className="tool-verb">{toolVerb(item.tool)}</span>{" "}
-          <code className="tool-summary">{item.summary}</code>
+          <Chevron open={open} />
+          <span className="tool-verb">{typedRange(line, shown, ages, 0, verb.length + 1)}</span>
+          <code className="tool-summary">{typedRange(line, shown, ages, verb.length + 1)}</code>
+          {item.status === "error" && written && <span className="tool-failed">failed</span>}
         </button>
-        {file && (
+        {file && written && (
           <button type="button" className="tool-open" onClick={() => onOpenFile(file)}>
             Open
           </button>
         )}
       </div>
-      {item.input.description && <p className="tool-why">{item.input.description}</p>}
+      {item.input.description && (
+        <p className="tool-why">
+          <Typed text={item.input.description} animate={animate} />
+        </p>
+      )}
       {open && hasDetails && (
         <div id={detailsId} className="tool-details">
           <Input input={item.input} />

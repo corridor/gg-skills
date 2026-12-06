@@ -3,17 +3,18 @@ import { Link, useNavigate, useOutletContext, useParams } from "react-router";
 import type { ShellContext } from "../App";
 import {
   ApiError,
-  type Battle,
-  type BattleEvent,
   CHATGPT_USAGE_URL,
+  type Chat,
+  type ChatEvent,
   type Choice,
-  createBattle,
-  getBattle,
+  chatFileUrl,
+  createChat,
+  getChat,
   giveConsent,
-  openBattleStream,
+  openChatStream,
   type Side,
   signIn,
-  voteBattle,
+  voteChat,
 } from "../api";
 import { AnswerColumn } from "../components/AnswerColumn";
 import { ChatGPTSignIn } from "../components/ChatGPTConnect";
@@ -32,16 +33,16 @@ const VOTE_LABELS: Record<Choice, string> = {
   bad: "Both bad",
 };
 
-const sideEvents = (events: BattleEvent[], side: Side) => events.filter((e) => e.side === side);
-const finished = (events: BattleEvent[]) => events.some((e) => e.kind === "done" || e.kind === "error");
+const sideEvents = (events: ChatEvent[], side: Side) => events.filter((e) => e.side === side);
+const finished = (events: ChatEvent[]) => events.some((e) => e.kind === "done" || e.kind === "error");
 // a follow-up turn is still working even though the earlier turns finished
-const currentTurn = (b: Battle) => b.events.filter((e) => e.turn === b.turn);
+const currentTurn = (b: Chat) => b.events.filter((e) => e.turn === b.turn);
 
-export function BattlePage() {
+export function ChatPage() {
   const { id = "" } = useParams();
-  const { refreshBattles, refreshMe } = useOutletContext<ShellContext>();
+  const { refreshChats, refreshMe } = useOutletContext<ShellContext>();
   const navigate = useNavigate();
-  const [battle, setBattle] = useState<Battle | null>(null);
+  const [chat, setChat] = useState<Chat | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [lost, setLost] = useState(false);
   const [voting, setVoting] = useState(false);
@@ -50,21 +51,21 @@ export function BattlePage() {
   const [error, setError] = useState<string | null>(null);
   const [canvas, setCanvas] = useState<{ side: Side; path: string } | null>(null);
   const closeCanvas = useCallback(() => setCanvas(null), []);
-  // A file panel belongs to one battle.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reset when the battle id changes
+  // A file panel belongs to one chat.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset when the chat id changes
   useEffect(() => setCanvas(null), [id]);
   const statusRef = useRef<string | null>(null);
   const seq = useRef(0);
 
   // Snapshots replace everything; only the newest request may apply, so a slow
   // response can't overwrite a later vote or reveal.
-  const apply = useCallback(async (load: () => Promise<Battle>) => {
+  const apply = useCallback(async (load: () => Promise<Chat>) => {
     const mine = ++seq.current;
     try {
       const b = await load();
       if (mine !== seq.current) return;
       statusRef.current = b.status;
-      setBattle(b);
+      setChat(b);
       setLoadFailed(false);
     } catch (error) {
       if (mine === seq.current) throw error;
@@ -74,7 +75,7 @@ export function BattlePage() {
   const refetch = useCallback(async () => {
     setLoadFailed(false);
     try {
-      await apply(() => getBattle(id));
+      await apply(() => getChat(id));
     } catch {
       setLoadFailed(true);
     }
@@ -82,22 +83,22 @@ export function BattlePage() {
 
   useEffect(() => {
     statusRef.current = null;
-    setBattle(null);
+    setChat(null);
     setLoadFailed(false);
     void refetch();
   }, [refetch]);
 
-  const isFinal = battle ? FINAL.includes(battle.status) : false;
-  const loaded = battle !== null;
+  const isFinal = chat ? FINAL.includes(chat.status) : false;
+  const loaded = chat !== null;
 
   useEffect(() => {
     if (!loaded || isFinal) return;
-    const close = openBattleStream(
+    const close = openChatStream(
       id,
       (e) => {
         setLost(false);
         // The first connection replays every visible event: keep each id once.
-        setBattle((b) =>
+        setChat((b) =>
           b && !FINAL.includes(b.status) && !b.events.some((x) => x.id === e.id)
             ? { ...b, turn: Math.max(b.turn, e.turn), events: [...b.events, e] }
             : b,
@@ -106,13 +107,13 @@ export function BattlePage() {
       (s) => {
         setLost(false);
         if (s.status === statusRef.current) {
-          setBattle((b) =>
+          setChat((b) =>
             b && b.queue_position !== s.queue_position ? { ...b, queue_position: s.queue_position } : b,
           );
           return;
         }
         statusRef.current = s.status;
-        setBattle(
+        setChat(
           (b) =>
             b && {
               ...b,
@@ -134,9 +135,9 @@ export function BattlePage() {
     setVoting(true);
     setError(null);
     try {
-      await apply(() => voteBattle(id, choice));
+      await apply(() => voteChat(id, choice));
       setLost(false);
-      refreshBattles();
+      refreshChats();
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) signIn();
       else if (e instanceof ApiError && e.status === 409) await refetch();
@@ -147,19 +148,19 @@ export function BattlePage() {
   };
 
   const runAgain = async () => {
-    if (!battle) return;
+    if (!chat) return;
     setRerunning(true);
     setError(null);
     try {
-      const { id: next } = await createBattle({
-        skill_id: battle.skill.id,
-        harness: battle.harness,
-        model: battle.model,
-        task: battle.task,
-        ...(battle.billing === "chatgpt" && { billing: battle.billing }),
+      const { id: next } = await createChat({
+        skill_id: chat.skill.id,
+        harness: chat.harness,
+        model: chat.model,
+        task: chat.task,
+        ...(chat.billing === "chatgpt" && { billing: chat.billing }),
       });
-      refreshBattles();
-      navigate(`/b/${next}`);
+      refreshChats();
+      navigate(`/c/${next}`);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) signIn();
       else if (e instanceof ApiError && e.status === 403 && e.code === "consent_required") setConsent(true);
@@ -189,15 +190,15 @@ export function BattlePage() {
   const retryLoad = (
     <div className="verdict-block">
       <p className="error" role="alert">
-        Couldn't load this battle.
+        Couldn't load this chat.
       </p>
       <button type="button" className="btn-outlined" onClick={() => void refetch()}>
-        Retry loading battle
+        Retry loading chat
       </button>
     </div>
   );
 
-  if (!battle) {
+  if (!chat) {
     return loadFailed ? (
       retryLoad
     ) : (
@@ -207,44 +208,45 @@ export function BattlePage() {
     );
   }
 
-  const { reveal } = battle;
-  const planLimited = battle.failure_reason === "plan_limit";
-  const dailyLimited = battle.failure_reason === "daily_limit";
-  const chatgptDisconnected = battle.failure_reason === "chatgpt_disconnected";
-  const running = battle.status === "running";
+  const { reveal } = chat;
+  const planLimited = chat.failure_reason === "plan_limit";
+  const dailyLimited = chat.failure_reason === "daily_limit";
+  const chatgptDisconnected = chat.failure_reason === "chatgpt_disconnected";
+  const running = chat.status === "running";
   const tagFor = (side: Side) =>
-    reveal ? (reveal.skill_side === side ? `with ${battle.skill.name}` : "no skill") : null;
+    reveal ? (reveal.skill_side === side ? `with ${chat.skill.name}` : "no skill") : null;
   const column = (side: Side) => (
     <AnswerColumn
       label={side === "a" ? "Answer A" : "Answer B"}
-      events={sideEvents(battle.events, side)}
-      files={battle.files[side]}
+      events={sideEvents(chat.events, side)}
+      files={chat.files[side]}
       openFile={canvas?.side === side ? canvas.path : null}
       onOpenFile={(path) => setCanvas({ side, path })}
+      fileUrl={(path) => chatFileUrl(chat.id, side, path)}
       tag={tagFor(side)}
-      failed={battle.status === "auto" && battle.failure_side === side}
-      working={running && !finished(sideEvents(currentTurn(battle), side))}
+      failed={chat.status === "auto" && chat.failure_side === side}
+      working={running && !finished(sideEvents(currentTurn(chat), side))}
     />
   );
   const other = reveal ? (reveal.skill_side === "a" ? "B" : "A") : "";
 
   return (
-    <div className={canvas ? "battle with-canvas" : "battle"}>
-      <div className="battle-head">
-        <span className="battle-skill">{battle.skill.name}</span>
-        <SourceLink href={battle.skill.source_url} name={battle.skill.name} />
+    <div className={canvas ? "chat with-canvas" : "chat"}>
+      <div className="chat-head">
+        <span className="chat-skill">{chat.skill.name}</span>
+        <SourceLink href={chat.skill.source_url} name={chat.skill.name} />
         <span className="muted">
-          {battle.harness_label} · {battle.model}
-          {battle.billing === "chatgpt" && " · your ChatGPT plan"}
+          {chat.harness_label} · {chat.model}
+          {chat.billing === "chatgpt" && " · your ChatGPT plan"}
         </span>
       </div>
-      <div className="battle-body">
-        <div className="task-bubble">{battle.task}</div>
-        {battle.status === "queued" && (
+      <div className="chat-body">
+        <div className="task-bubble">{chat.task}</div>
+        {chat.status === "queued" && (
           <p
             className="muted"
             role="status"
-          >{`Waiting for a free sandbox · ${battle.queue_position} ahead of you`}</p>
+          >{`Waiting for a free sandbox · ${chat.queue_position} ahead of you`}</p>
         )}
         <div className="answers">
           {column("a")}
@@ -256,17 +258,17 @@ export function BattlePage() {
           </p>
         )}
         {loadFailed && retryLoad}
-        {battle.can_vote && <VoteBar onVote={vote} disabled={voting} />}
-        {battle.status === "auto" && battle.failure_side && (
-          <p className="verdict">{`Answer ${battle.failure_side.toUpperCase()} didn't finish (${battle.failure_reason ?? "unknown reason"}), so this battle was scored automatically.`}</p>
+        {chat.can_vote && <VoteBar onVote={vote} disabled={voting} />}
+        {chat.status === "auto" && chat.failure_side && (
+          <p className="verdict">{`Answer ${chat.failure_side.toUpperCase()} didn't finish (${chat.failure_reason ?? "unknown reason"}), so this chat was scored automatically.`}</p>
         )}
-        {battle.status === "void" && !loadFailed && (
+        {chat.status === "void" && !loadFailed && (
           <div className="verdict-block">
             {planLimited ? (
               <>
                 <strong>Usage limit reached</strong>
                 <p className="verdict">
-                  Your ChatGPT plan's usage limit was reached. This battle doesn't count.
+                  Your ChatGPT plan's usage limit was reached. This chat doesn't count.
                 </p>
                 <a className="btn-primary" href={CHATGPT_USAGE_URL}>
                   Manage usage
@@ -276,17 +278,17 @@ export function BattlePage() {
               <>
                 <strong>Daily limit reached</strong>
                 <p className="verdict">
-                  You've used today's battles. This one doesn't count. Your limit resets at midnight UTC.
+                  You've used today's chats. This one doesn't count. Your limit resets at midnight UTC.
                 </p>
               </>
             ) : chatgptDisconnected ? (
               <>
-                <p className="verdict">Your ChatGPT connection ended. This battle doesn't count.</p>
+                <p className="verdict">Your ChatGPT connection ended. This chat doesn't count.</p>
                 <ChatGPTSignIn />
               </>
             ) : (
               <>
-                <p className="verdict">Something went wrong on our side. This battle doesn't count.</p>
+                <p className="verdict">Something went wrong on our side. This chat doesn't count.</p>
                 <button type="button" className="btn-primary" onClick={runAgain} disabled={rerunning}>
                   Run it again
                 </button>
@@ -294,20 +296,20 @@ export function BattlePage() {
             )}
           </div>
         )}
-        {reveal && (battle.status === "voted" || battle.status === "auto") && (
+        {reveal && (chat.status === "voted" || chat.status === "auto") && (
           <div className="verdict-block">
             <p className="verdict">
-              {battle.vote && (
+              {chat.vote && (
                 <>
-                  You voted <strong>{VOTE_LABELS[battle.vote]}</strong>.{" "}
+                  You voted <strong>{VOTE_LABELS[chat.vote]}</strong>.{" "}
                 </>
               )}
-              {`Answer ${reveal.skill_side.toUpperCase()} had ${battle.skill.name}, answer ${other} had no skill.`}
+              {`Answer ${reveal.skill_side.toUpperCase()} had ${chat.skill.name}, answer ${other} had no skill.`}
             </p>
             {reveal.outcome && <p className="muted">{reveal.outcome}</p>}
             <div className="verdict-actions">
               <Link to="/" className="btn-primary">
-                New battle
+                New chat
               </Link>
               <Link to="/leaderboard" className="btn-outlined">
                 Leaderboard
@@ -321,17 +323,17 @@ export function BattlePage() {
           </p>
         )}
       </div>
-      {battle.can_follow_up && (
-        <FollowUpBox battleId={id} onSent={() => void refetch()} onConflict={() => void refetch()} />
+      {chat.can_follow_up && (
+        <FollowUpBox chatId={id} onSent={() => void refetch()} onConflict={() => void refetch()} />
       )}
       {consent && <ConsentDialog busy={rerunning} onAgree={agree} onCancel={() => setConsent(false)} />}
       {canvas && (
         <FileCanvas
-          battleId={battle.id}
+          chatId={chat.id}
           side={canvas.side}
           path={canvas.path}
-          files={battle.files[canvas.side]}
-          previewBase={battle.preview?.[canvas.side]}
+          files={chat.files[canvas.side]}
+          previewBase={chat.preview?.[canvas.side]}
           onSelect={(path) => setCanvas({ side: canvas.side, path })}
           onClose={closeCanvas}
         />
