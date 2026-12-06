@@ -39,7 +39,7 @@ function renderPage(user: Me) {
     signOut: () => {},
     onDisconnect: () => {},
     refreshMe: () => {},
-    refreshBattles: () => {},
+    refreshChats: () => {},
   };
   render(
     <MemoryRouter>
@@ -84,7 +84,8 @@ describe("SettingsPage", () => {
         this_month: spend(30),
         all_time: spend(40),
         by_model: [{ model: "gemini-4-neon", ...spend(40, 2_000_000) }],
-        top_users: [{ login: "vic", battles: 3, ...spend(7.5) }],
+        top_users: [{ login: "vic", chats: 3, ...spend(7.5) }],
+        finder: { today: spend(0.0031), this_month: spend(0.25), all_time: spend(0.5) },
       },
     );
     renderPage(me(true));
@@ -104,6 +105,7 @@ describe("SettingsPage", () => {
     const models = within(site).getByRole("table", { name: "Site spending by model" });
     expect(within(models).getByText("gemini-4-neon")).toBeInTheDocument();
     expect(within(models).getByText("2,000,000")).toBeInTheDocument();
+    expect(within(site).getByText("$0.0031")).toBeInTheDocument();
     const visitors = within(site).getByRole("table", { name: "Top visitors this month" });
     expect(within(visitors).getByText("vic")).toBeInTheDocument();
     expect(within(visitors).getByText("$7.5000")).toBeInTheDocument();

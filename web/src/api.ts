@@ -18,12 +18,13 @@ export type Skill = {
   category: string | null;
   description: string | null;
   example_tasks: string[];
+  stars: number;
   source_url: string;
 };
 
-export type BattleSummary = { id: string; title: string; created_at: string };
+export type ChatSummary = { id: string; title: string; created_at: string };
 
-export type BattleEvent = {
+export type ChatEvent = {
   id: number;
   side: "a" | "b";
   turn: number;
@@ -31,13 +32,13 @@ export type BattleEvent = {
   payload: Record<string, unknown>;
 };
 
-export type BattleStatus = "queued" | "running" | "ready" | "voted" | "void" | "auto" | (string & {});
+export type ChatStatus = "queued" | "running" | "ready" | "voted" | "void" | "auto" | (string & {});
 export type Side = "a" | "b";
 export type Choice = "a" | "b" | "tie" | "bad";
 
-export type Battle = {
+export type Chat = {
   id: string;
-  status: BattleStatus;
+  status: ChatStatus;
   queue_position: number;
   skill: { id: string; name: string; repo: string; source_url: string };
   harness: string;
@@ -50,7 +51,7 @@ export type Battle = {
   is_owner: boolean;
   can_vote: boolean;
   can_follow_up: boolean;
-  events: BattleEvent[];
+  events: ChatEvent[];
   files: { a: string[]; b: string[] };
   /** Per side, a signed base URL a sandboxed preview frame can load files from without the cookie. */
   preview?: { a: string; b: string };
@@ -60,7 +61,7 @@ export type Battle = {
   reveal: { skill_side: Side; skill_loaded: boolean; outcome: string | null } | null;
 };
 
-export type StreamStatus = { status: BattleStatus; queue_position: number };
+export type StreamStatus = { status: ChatStatus; queue_position: number };
 
 export type RankedEntry = {
   name: string;
@@ -81,7 +82,7 @@ export type ProvisionalEntry = {
 };
 export type Leaderboard = { ranked: RankedEntry[]; provisional: ProvisionalEntry[] };
 
-export type NewBattle = { skill_id: string; harness: string; model: string; task: string; billing?: Billing };
+export type NewChat = { skill_id: string; harness: string; model: string; task: string; billing?: Billing };
 
 export class ApiError extends Error {
   readonly status: number;
@@ -154,12 +155,18 @@ export type AdminSpend = {
   this_month: Spend;
   all_time: Spend;
   by_model: (Spend & { model: string })[];
-  top_users: (Spend & { login: string; battles: number })[];
+  top_users: (Spend & { login: string; chats: number })[];
+  finder: { today: Spend; this_month: Spend; all_time: Spend };
 };
 
 export const getMe = () => request<Me>("/api/me");
 export const getUsage = () => request<Usage>("/api/me/usage");
 export const getAdminSpend = () => request<AdminSpend>("/api/admin/spend");
+/** A skill the finder suggests for a task, with why it fits ("" when the finder fell back to plain search). */
+/** `score`: how well it fits the task, out of 10 (server/src/ggskills/finder/score.py). */
+export type SuggestedSkill = Skill & { reason: string; score?: number };
+export const recommendSkills = (task: string) =>
+  post<{ skills: SuggestedSkill[] }>("/api/skills/recommend", { task }).then((r) => r.skills);
 export const disconnectChatGPT = () => request<void>("/api/me/chatgpt", { method: "DELETE" });
 export const acknowledgeChatGPTWelcome = () => post<void>("/api/me/chatgpt/welcome");
 export const giveConsent = () => post<void>("/api/me/consent");
@@ -174,18 +181,18 @@ export const getSkillCategories = (signal?: AbortSignal) =>
   request<SkillCategories>("/api/skill-categories", { signal });
 export const getLeaderboard = (harness = "", model = "") =>
   request<Leaderboard>(`/api/leaderboard?${new URLSearchParams({ harness, model })}`);
-export const createBattle = (b: NewBattle) => post<{ id: string }>("/api/battles", b);
-export const getBattle = (id: string) => request<Battle>(`/api/battles/${encodeURIComponent(id)}`);
-export const voteBattle = (id: string, choice: Choice) =>
-  post<Battle>(`/api/battles/${encodeURIComponent(id)}/vote`, { choice });
+export const createChat = (b: NewChat) => post<{ id: string }>("/api/chats", b);
+export const getChat = (id: string) => request<Chat>(`/api/chats/${encodeURIComponent(id)}`);
+export const voteChat = (id: string, choice: Choice) =>
+  post<Chat>(`/api/chats/${encodeURIComponent(id)}/vote`, { choice });
 export const sendFollowUp = (id: string, text: string) =>
-  post<{ turn: number }>(`/api/battles/${encodeURIComponent(id)}/messages`, { text });
-export const getMyBattles = () => request<BattleSummary[]>("/api/my/battles");
+  post<{ turn: number }>(`/api/chats/${encodeURIComponent(id)}/messages`, { text });
+export const getMyChats = () => request<ChatSummary[]>("/api/my/chats");
 export const logout = () => post<void>("/auth/logout");
 export const devLogin = (login: string) => post<Me>("/auth/dev-login", { login });
 
-export const battleFileUrl = (id: string, side: Side, path: string) =>
-  `/api/battles/${encodeURIComponent(id)}/files/${side}/${path.split("/").map(encodeURIComponent).join("/")}`;
+export const chatFileUrl = (id: string, side: Side, path: string) =>
+  `/api/chats/${encodeURIComponent(id)}/files/${side}/${path.split("/").map(encodeURIComponent).join("/")}`;
 
 export const GITHUB_LOGIN_URL = "/auth/github/login";
 export const CHATGPT_LOGIN_URL = "/auth/chatgpt/login";
@@ -202,16 +209,16 @@ function parse<T>(ev: Event): T | null {
   }
 }
 
-/** Follows a battle live. Returns a function that closes the stream. */
-export function openBattleStream(
+/** Follows a chat live. Returns a function that closes the stream. */
+export function openChatStream(
   id: string,
-  onEvent: (e: BattleEvent) => void,
+  onEvent: (e: ChatEvent) => void,
   onStatus: (s: StreamStatus) => void,
   onError?: () => void,
 ): () => void {
-  const source = new EventSource(`/api/battles/${encodeURIComponent(id)}/stream`);
-  source.addEventListener("battle", (ev) => {
-    const e = parse<BattleEvent>(ev);
+  const source = new EventSource(`/api/chats/${encodeURIComponent(id)}/stream`);
+  source.addEventListener("chat", (ev) => {
+    const e = parse<ChatEvent>(ev);
     if (e) onEvent(e);
   });
   source.addEventListener("status", (ev) => {

@@ -12,7 +12,7 @@ import {
 } from "../api";
 
 const nf = new Intl.NumberFormat("en-US");
-// Four decimals: these are metered API costs, and a short battle shouldn't read as $0.00.
+// Four decimals: these are metered API costs, and a short chat shouldn't read as $0.00.
 const usd = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
@@ -168,7 +168,7 @@ function SiteSpending({ site }: { site: AdminSpend }) {
         </div>
         <Meter label="Daily cap used" used={used} />
         <p className="muted">
-          New battles pause for everyone at the cap. Resets at {resetTime(site.resets_at)}.
+          New chats pause for everyone at the cap. Resets at {resetTime(site.resets_at)}.
         </p>
       </div>
       <SpendCards
@@ -177,7 +177,15 @@ function SiteSpending({ site }: { site: AdminSpend }) {
           ["All time", site.all_time],
         ]}
       />
-      <h3>By model, all time</h3>
+      <h3>Skill finder</h3>
+      <SpendCards
+        windows={[
+          ["Today", site.finder.today],
+          ["This month", site.finder.this_month],
+          ["All time", site.finder.all_time],
+        ]}
+      />
+      <h3>Chats by model, all time</h3>
       <ModelTable label="Site spending by model" rows={site.by_model} />
       <h3>Top visitors this month</h3>
       {site.top_users.length === 0 ? (
@@ -189,7 +197,7 @@ function SiteSpending({ site }: { site: AdminSpend }) {
               <tr>
                 <th scope="col">Visitor</th>
                 <th scope="col" className="num-right">
-                  Battles
+                  Chats
                 </th>
                 <th scope="col" className="num-right">
                   Tokens
@@ -203,7 +211,7 @@ function SiteSpending({ site }: { site: AdminSpend }) {
               {site.top_users.map((u) => (
                 <tr key={u.login}>
                   <td>{u.login}</td>
-                  <td className="num-right">{nf.format(u.battles)}</td>
+                  <td className="num-right">{nf.format(u.chats)}</td>
                   <td className="num-right">{nf.format(tokens(u))}</td>
                   <td className="num-right">{usd.format(u.cost_usd)}</td>
                 </tr>
@@ -289,7 +297,7 @@ export function SettingsPage() {
         <Section
           id="mine-heading"
           title="Your spending"
-          hint="Your own battles. Tokens are metered exactly; cost is tokens × each model's list price."
+          hint="Your own chats. Tokens are metered exactly; cost is tokens × each model's list price."
         >
           <Status load={usage} what="your spending">
             {(u) =>
@@ -335,7 +343,7 @@ export function SettingsPage() {
         <Section
           id="site-heading"
           title="Site spending"
-          hint="Everyone's battles billed to Corridor. Admins only."
+          hint="Everyone's chats billed to Corridor. Admins only."
         >
           <Status load={site} what="site spending">
             {(s) => <SiteSpending site={s} />}
