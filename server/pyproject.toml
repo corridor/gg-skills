@@ -1,7 +1,7 @@
 [project]
 name = "ggskills"
 version = "0.1.0"
-description = "Blind skill-vs-baseline battles for coding agents"
+description = "Blind skill-vs-baseline chats for coding agents"
 authors = [
     { name = "Anubhav Banerjee", email = "76914348+Anubhav-2003@users.noreply.github.com" }
 ]
@@ -12,8 +12,10 @@ dependencies = [
     "asyncpg>=0.32.0",
     "cryptography>=51.0.0",
     "fastapi>=0.165.0",
+    "fastembed>=0.9.1 ; platform_machine != 'x86_64' or sys_platform != 'darwin'",
     "httpx>=0.29.0",
     "itsdangerous>=2.2.0",
+    "numpy>=2.5.5",
     "pydantic-settings>=2.16.3",
     "pyjwt[crypto]>=2.10.1",
     "pyyaml>=6.0.4",
