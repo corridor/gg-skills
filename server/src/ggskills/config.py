@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     user_daily_budget_usd: float = 2.0
     # people who sign in with a verified email on this domain are admins: no per-visitor limits, and they see costs
     admin_email_domain: str = "corridorplatforms.com"
+    # GitHub logins that are admins whatever their email, for a GitHub app that can't read emails; a JSON list
+    admin_github_logins: list[str] = []
     # each one is a model call, and a rejected task makes no battle, so it is capped on its own
     moderation_attempts_per_day: int = 40
     turn_timeout_s: int = 600

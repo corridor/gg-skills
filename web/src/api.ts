@@ -142,12 +142,24 @@ export type Usage =
       limited: false;
       resets_at: string;
       today: Spend;
+      this_month: Spend;
       all_time: Spend;
       by_model: (Spend & { model: string })[];
     };
+/** What the whole site has cost Corridor; admins only. */
+export type AdminSpend = {
+  ceiling_usd: number;
+  resets_at: string;
+  today: Spend;
+  this_month: Spend;
+  all_time: Spend;
+  by_model: (Spend & { model: string })[];
+  top_users: (Spend & { login: string; battles: number })[];
+};
 
 export const getMe = () => request<Me>("/api/me");
 export const getUsage = () => request<Usage>("/api/me/usage");
+export const getAdminSpend = () => request<AdminSpend>("/api/admin/spend");
 export const disconnectChatGPT = () => request<void>("/api/me/chatgpt", { method: "DELETE" });
 export const acknowledgeChatGPTWelcome = () => post<void>("/api/me/chatgpt/welcome");
 export const giveConsent = () => post<void>("/api/me/consent");

@@ -10,7 +10,7 @@ GG Playground finds out which agent skills actually help. A visitor picks a skil
 - **A skill catalog from all of GitHub.** It holds thousands of openly licensed skills, imported once into Postgres. Each skill has a category, example tasks, and a **Source** link to its original folder on GitHub.
 - **A skill picker.** It has search, category filters, and a source link on every skill.
 - **A leaderboard.** It shows how often each skill's side wins, overall or per harness.
-- **Usage limits.** Visitors get a daily budget, priced per model, and see it only as a 0–100% meter on the Settings page. Admins have no limit and see their tokens and cost.
+- **Usage limits.** Visitors get a daily budget, priced per model, and see it only as a 0–100% meter on the Settings page. Admins have no limit and see exact tokens and cost, their own and the whole site's.
 
 ## How it works
 
@@ -105,9 +105,9 @@ uv run --env-file ../.env ggskills catalog categorize              # label categ
 | Who | Limit | Settings page shows |
 |---|---|---|
 | Visitors | Battles may cost up to `GGSKILLS_USER_DAILY_BUDGET_USD` per UTC day ($2 by default), priced per model, and up to `GGSKILLS_BATTLES_PER_USER_PER_DAY` battles. | A daily-limit meter from 0 to 100% and when it resets. |
-| Admins | None. | Cost and tokens today and all-time, broken down by model. |
+| Admins | None. | Their own cost and tokens today, this month, and all time, by model. Also the whole site's spending: today against the daily cap, this month, all time, by model, and the top-spending visitors this month. |
 
-- **Who's an admin:** anyone who signs in with GitHub and has a verified email on `GGSKILLS_ADMIN_EMAIL_DOMAIN` (`corridorplatforms.com`). This is checked on every sign-in.
+- **Who's an admin:** anyone who signs in with GitHub and either has a verified email on `GGSKILLS_ADMIN_EMAIL_DOMAIN` (`corridorplatforms.com`) or has a login listed in `GGSKILLS_ADMIN_GITHUB_LOGINS`, a JSON list such as `["octocat"]`. The list is for a GitHub app that isn't allowed to read emails. Both are checked on every sign-in.
 - **When the budget runs out:** new battles are refused. A battle already running stops at the gateway and is void, so neither side is blamed.
 - **Plan-billed battles:** battles billed to a visitor's own ChatGPT plan don't count against the budget.
 - **Site-wide ceiling:** `GGSKILLS_DAILY_SPEND_CEILING_USD` pauses all new battles once the whole site has spent that much in a day.

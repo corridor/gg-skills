@@ -164,12 +164,24 @@ async def me_json(settings: Settings, session: AsyncSession, user: User) -> dict
 
 
 async def _upsert_user(
-    session: AsyncSession, github_id: int, login: str, github_created_at: datetime, email: str | None = None
+    session: AsyncSession,
+    github_id: int,
+    login: str,
+    github_created_at: datetime,
+    email: str | None = None,
+    *,
+    admin_login: bool = False,
 ) -> User:
     """Inserts or updates by GitHub id in one statement, so two sign-ins at once can't collide.
 
-    Admin follows the email on every sign-in: someone who loses their Corridor address stops being an admin."""
-    fields = {"login": login, "github_created_at": github_created_at, "email": email, "is_admin": email is not None}
+    Admin follows the email and the admin list on every sign-in: someone who loses their Corridor address, or
+    leaves the list, stops being an admin."""
+    fields = {
+        "login": login,
+        "github_created_at": github_created_at,
+        "email": email,
+        "is_admin": email is not None or admin_login,
+    }
     stmt = (
         insert(User)
         .values(github_id=github_id, **fields)
@@ -238,7 +250,8 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
             return error_response(502, "github_unavailable")
         async with sessionmaker() as session:
             email = admin_email(gh.emails, settings.admin_email_domain)
-            user = await _upsert_user(session, gh.id, gh.login, gh.created_at, email)
+            listed = gh.login.casefold() in {a.casefold() for a in settings.admin_github_logins}
+            user = await _upsert_user(session, gh.id, gh.login, gh.created_at, email, admin_login=listed)
             await session.commit()
         _sign_in(request, user)
         return RedirectResponse(settings.public_url, status_code=302)
@@ -283,17 +296,48 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
                 body: dict[str, Any] = {"limited": True, "used": round(used, 4), "resets_at": resets}
             else:
                 today = await billing.spend_by_model(session, settings, since=billing.midnight_utc(), user_id=user.id)
+                month = await billing.spend_by_model(
+                    session, settings, since=billing.month_start_utc(), user_id=user.id
+                )
                 ever = await billing.spend_by_model(session, settings, user_id=user.id)
                 body = {
                     "limited": False,
                     "resets_at": resets,
                     "today": _spend_json(billing.total(today)),
+                    "this_month": _spend_json(billing.total(month)),
                     "all_time": _spend_json(billing.total(ever)),
                     "by_model": [
                         {"model": model, **_spend_json(spend)}
                         for model, spend in sorted(ever.items(), key=lambda kv: -kv[1].cost_usd)
                     ],
                 }
+            return JSONResponse(body, headers={"Cache-Control": "private, no-store"})
+
+    @r.get("/api/admin/spend")
+    async def site_spend(request: Request) -> Response:
+        """What the whole site has cost Corridor, by window, model, and visitor; for admins only."""
+        async with sessionmaker() as session:
+            user = await current_user(request, session)
+            if user is None:
+                return error_response(401, "login_required")
+            if not user.is_admin:
+                return error_response(403, "admin_only")
+            today = await billing.spend_by_model(session, settings, since=billing.midnight_utc())
+            month = await billing.spend_by_model(session, settings, since=billing.month_start_utc())
+            ever = await billing.spend_by_model(session, settings)
+            top = await billing.spend_by_user(session, settings, since=billing.month_start_utc())
+            body = {
+                "ceiling_usd": settings.daily_spend_ceiling_usd,
+                "resets_at": billing.resets_at().isoformat(),
+                "today": _spend_json(billing.total(today)),
+                "this_month": _spend_json(billing.total(month)),
+                "all_time": _spend_json(billing.total(ever)),
+                "by_model": [
+                    {"model": model, **_spend_json(spend)}
+                    for model, spend in sorted(ever.items(), key=lambda kv: -kv[1].cost_usd)
+                ],
+                "top_users": [{"login": u.login, "battles": u.battles, **_spend_json(u.spend)} for u in top],
+            }
             return JSONResponse(body, headers={"Cache-Control": "private, no-store"})
 
     @r.post("/api/me/consent")

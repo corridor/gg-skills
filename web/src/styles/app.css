@@ -1883,7 +1883,7 @@ a:hover {
 /* Settings page */
 .settings {
   width: 100%;
-  max-width: 680px;
+  max-width: 880px;
   align-self: flex-start;
   margin: 0 auto;
   display: flex;
@@ -1899,21 +1899,64 @@ a:hover {
 .settings-signin {
   align-self: flex-start;
 }
-.settings-section {
+.settings-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding-top: 20px;
-  border-top: 1px solid var(--outline-lowest);
+  gap: 16px;
+  padding: 20px 24px;
+  border: 1px solid var(--outline-low);
+  border-radius: 12px;
+  background: var(--surface-low);
 }
-.settings-section h2 {
+.settings-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.settings-card h2 {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
   line-height: 24px;
 }
-.settings-section p {
+.settings-card h3 {
+  margin: 8px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.settings-card p {
   margin: 0;
+}
+.account-id {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--surface-medium);
+}
+.badge {
+  padding: 2px 8px;
+  border: 1px solid var(--primary-lower);
+  border-radius: 999px;
+  background: var(--primary-lowest);
+  color: var(--primary-higher);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+.big-number {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+  font-variant-numeric: tabular-nums;
+}
+.meter-warn span {
+  background: var(--warning-base);
 }
 .settings-row {
   display: flex;
@@ -1954,6 +1997,7 @@ a:hover {
   padding: 12px 16px;
   border: 1px solid var(--outline-low);
   border-radius: 8px;
+  background: var(--surface-lowest);
 }
 .usage-stats dt {
   font-size: 12px;
@@ -1964,6 +2008,7 @@ a:hover {
   margin: 0;
 }
 .usage-stats dd:nth-of-type(1) {
+  font-variant-numeric: tabular-nums;
   font-size: 20px;
   font-weight: 600;
   line-height: 28px;

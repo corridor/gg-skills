@@ -4,6 +4,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import SupportsInt
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -62,6 +63,10 @@ def midnight_utc(now: datetime | None = None) -> datetime:
     return (now or datetime.now(UTC)).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+def month_start_utc(now: datetime | None = None) -> datetime:
+    return midnight_utc(now).replace(day=1)
+
+
 async def spend_by_model(
     session: AsyncSession,
     settings: Settings | None,
@@ -88,14 +93,57 @@ async def spend_by_model(
     if user_id is not None:
         query = query.where(Battle.user_id == user_id)
     table = prices(settings)
-    out: dict[str, Spend] = {}
-    for model_id, tokens_in, cache_read, tokens_out in (await session.execute(query)).all():
-        tokens_in, cache_read, tokens_out = int(tokens_in), int(cache_read), int(tokens_out)  # sums come back Decimal
-        in_price, out_price = price(model_id, table)
-        cache_price = in_price * CACHE_READ_FACTORS.get(model_id, CACHE_READ_FACTOR)
-        cost = (tokens_in * in_price + cache_read * cache_price + tokens_out * out_price) / 1e6
-        out[model_id] = Spend(tokens_in, cache_read, tokens_out, cost)
-    return out
+    return {
+        model_id: _priced(model_id, tokens_in, cache_read, tokens_out, table)
+        for model_id, tokens_in, cache_read, tokens_out in (await session.execute(query)).all()
+    }
+
+
+def _priced(
+    model_id: str, tokens_in: SupportsInt, cache_read: SupportsInt, tokens_out: SupportsInt, table: dict
+) -> Spend:
+    tokens_in, cache_read, tokens_out = int(tokens_in), int(cache_read), int(tokens_out)  # sums come back Decimal
+    in_price, out_price = price(model_id, table)
+    cache_price = in_price * CACHE_READ_FACTORS.get(model_id, CACHE_READ_FACTOR)
+    cost = (tokens_in * in_price + cache_read * cache_price + tokens_out * out_price) / 1e6
+    return Spend(tokens_in, cache_read, tokens_out, cost)
+
+
+@dataclass
+class UserSpend:
+    login: str
+    battles: int
+    spend: Spend
+
+
+async def spend_by_user(
+    session: AsyncSession, settings: Settings | None, *, since: datetime | None = None, limit: int = 10
+) -> list[UserSpend]:
+    """The visitors whose Corridor-billed battles cost the most since `since`, most first."""
+    query = (
+        select(
+            Battle.user_id,
+            User.login,
+            Battle.model_id,
+            func.count(func.distinct(Battle.id)),
+            func.coalesce(func.sum(GatewayToken.input_tokens), 0),
+            func.coalesce(func.sum(GatewayToken.cache_read_tokens), 0),
+            func.coalesce(func.sum(GatewayToken.output_tokens), 0),
+        )
+        .join(GatewayToken, GatewayToken.battle_id == Battle.id)
+        .join(User, User.id == Battle.user_id)
+        .where(Battle.billing == "corridor")
+        .group_by(Battle.user_id, User.login, Battle.model_id)
+    )
+    if since is not None:
+        query = query.where(Battle.created_at >= since)
+    table = prices(settings)
+    by_user: dict[uuid.UUID, UserSpend] = {}
+    for user_id, login, model_id, battles, tokens_in, cache_read, tokens_out in (await session.execute(query)).all():
+        row = by_user.setdefault(user_id, UserSpend(login, 0, Spend()))
+        row.battles += int(battles)  # a battle runs one model, so its count isn't split across rows
+        row.spend.add(_priced(model_id, tokens_in, cache_read, tokens_out, table))
+    return sorted(by_user.values(), key=lambda u: -u.spend.cost_usd)[:limit]
 
 
 def total(by_model: dict[str, Spend]) -> Spend:
