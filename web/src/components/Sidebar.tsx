@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { NavLink } from "react-router";
-import { type BattleSummary, disconnectChatGPT, GITHUB_LOGIN_URL, type Me } from "../api";
+import { type ChatSummary, disconnectChatGPT, GITHUB_LOGIN_URL, type Me } from "../api";
+import { ThemeToggle } from "./ThemeToggle";
 
 type Props = {
   me: Me | null;
-  battles: BattleSummary[];
+  chats: ChatSummary[];
   onSignOut: () => void;
   onDisconnect: () => void;
 };
@@ -25,7 +26,7 @@ const icon = (children: React.ReactNode) => (
   </svg>
 );
 
-export function Sidebar({ me, battles, onSignOut, onDisconnect }: Props) {
+export function Sidebar({ me, chats, onSignOut, onDisconnect }: Props) {
   const [disconnecting, setDisconnecting] = useState(false);
   const [disconnectFailed, setDisconnectFailed] = useState(false);
 
@@ -44,23 +45,12 @@ export function Sidebar({ me, battles, onSignOut, onDisconnect }: Props) {
 
   return (
     <aside className="sidebar" aria-label="Sidebar">
-      <NavLink to="/" className="brand">
-        <svg
-          width="22"
-          height="22"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.8"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="3" y="5" width="8" height="14" rx="2" />
-          <rect x="13" y="5" width="8" height="14" rx="2" />
-        </svg>
-        <span>GG Playground</span>
-      </NavLink>
+      <div className="brand-row">
+        <NavLink to="/" className="brand">
+          <span>GG Playground</span>
+        </NavLink>
+        <ThemeToggle />
+      </div>
       <nav aria-label="Main" className="nav">
         <NavLink to="/" end className="nav-link">
           {icon(
@@ -69,7 +59,11 @@ export function Sidebar({ me, battles, onSignOut, onDisconnect }: Props) {
               <path d="M5 12h14" />
             </>,
           )}
-          New battle
+          New chat
+        </NavLink>
+        <NavLink to="/library" className="nav-link">
+          {icon(<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />)}
+          Library
         </NavLink>
         <NavLink to="/leaderboard" className="nav-link">
           {icon(
@@ -94,11 +88,11 @@ export function Sidebar({ me, battles, onSignOut, onDisconnect }: Props) {
           </NavLink>
         )}
       </nav>
-      {me && battles.length > 0 && (
-        <nav aria-label="Your battles" className="nav history">
-          <p className="nav-heading">Your battles</p>
-          {battles.map((b) => (
-            <NavLink key={b.id} to={`/b/${b.id}`} className="nav-link nav-battle" title={b.title}>
+      {me && chats.length > 0 && (
+        <nav aria-label="Your chats" className="nav history">
+          <p className="nav-heading">Your chats</p>
+          {chats.map((b) => (
+            <NavLink key={b.id} to={`/c/${b.id}`} className="nav-link nav-chat" title={b.title}>
               {b.title}
             </NavLink>
           ))}
