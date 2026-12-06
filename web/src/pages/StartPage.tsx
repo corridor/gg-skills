@@ -19,7 +19,7 @@ export function errorMessage(e: unknown): string {
 }
 
 export function StartPage() {
-  const { me, refreshMe, refreshChats } = useOutletContext<ShellContext>();
+  const { me, meReady, refreshMe, refreshChats } = useOutletContext<ShellContext>();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const chatgptUnavailable = params.get("chatgpt") === "unavailable";
@@ -121,6 +121,7 @@ export function StartPage() {
           onSubmit={submit}
           busy={busy}
           chatgptConnected={me?.chatgpt_connected}
+          signedOut={meReady && !me}
         />
       ) : (
         <p className="muted" role={loadFailed ? "alert" : "status"}>

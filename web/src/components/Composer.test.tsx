@@ -122,3 +122,11 @@ test("explains when the finder can't help", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Find skills" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("You've used today's skill finds");
 });
+
+test("signed out, the box asks to sign in with GitHub and nothing can be sent", async () => {
+  render(<Composer options={options} onSubmit={() => {}} busy={false} signedOut />);
+  const box = screen.getByLabelText("Task");
+  expect(box).toHaveAttribute("placeholder", expect.stringMatching(/Sign in with GitHub/));
+  expect(box).toHaveAttribute("readonly");
+  expect(screen.getByRole("button", { name: "Find skills" })).toBeDisabled();
+});

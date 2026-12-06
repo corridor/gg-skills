@@ -273,6 +273,15 @@ a:hover {
 .composer textarea::placeholder {
   color: var(--text-low);
 }
+.signed-out textarea {
+  cursor: pointer;
+}
+.btn-github {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
 .skills-section {
   border-top: 1px solid var(--outline-lowest);
   padding: 8px 12px;

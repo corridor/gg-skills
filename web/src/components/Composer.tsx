@@ -31,6 +31,8 @@ type Props = {
   initialSkill?: Skill;
   /** Asks the skill finder for the skills that fit a task; defaults to the API. */
   findSkills?: (task: string) => Promise<SuggestedSkill[]>;
+  /** No one is signed in: the box asks them to sign in with GitHub and nothing can be sent. */
+  signedOut?: boolean;
 };
 
 type Finding =
@@ -112,6 +114,7 @@ export function Composer({
   chatgptConnected,
   initialSkill,
   findSkills = recommendSkills,
+  signedOut = false,
 }: Props) {
   const [task, setTask] = useState("");
   const [skill, setSkill] = useState<Skill | undefined>(initialSkill);
@@ -175,19 +178,30 @@ export function Composer({
         ? "Pick a skill"
         : "Find skills";
   const goDisabled =
-    !trimmed || busy || choosing || finding.state === "finding" || (ready && (!harness || !chosenModel));
+    signedOut ||
+    !trimmed ||
+    busy ||
+    choosing ||
+    finding.state === "finding" ||
+    (ready && (!harness || !chosenModel));
   const showRows = finding.state !== "finding" && (suggested.length > 0 || fromLibrary);
 
   return (
     <>
-      <form className="composer" onSubmit={submit}>
+      <form className={signedOut ? "composer signed-out" : "composer"} onSubmit={submit}>
         <label htmlFor="task" className="sr-only">
           Task
         </label>
         <textarea
           id="task"
           rows={2}
-          placeholder="Describe the task you want an agent to do"
+          placeholder={
+            signedOut
+              ? "Sign in with GitHub to start finding the best skills for your task"
+              : "Describe the task you want an agent to do"
+          }
+          readOnly={signedOut}
+          onClick={signedOut ? signIn : undefined}
           value={task}
           onChange={(e) => setTask(e.target.value)}
           onKeyDown={(e) => {

@@ -11,6 +11,8 @@ import { StartPage } from "./pages/StartPage";
 
 export type ShellContext = {
   me: Me | null;
+  /** True once the first sign-in check has answered, so a signed-in visitor never sees the signed-out state. */
+  meReady?: boolean;
   signOut: () => void;
   onDisconnect: () => void;
   refreshMe: () => void;
@@ -19,12 +21,14 @@ export type ShellContext = {
 
 function Shell() {
   const [me, setMe] = useState<Me | null>(null);
+  const [meReady, setMeReady] = useState(false);
   const [chats, setChats] = useState<ChatSummary[]>([]);
 
   const refreshMe = useCallback(() => {
     getMe()
       .then(setMe)
-      .catch(() => setMe(null));
+      .catch(() => setMe(null))
+      .finally(() => setMeReady(true));
   }, []);
   const refreshChats = useCallback(() => {
     getMyChats()
@@ -51,7 +55,9 @@ function Shell() {
     <div className="shell">
       <Sidebar me={me} chats={chats} onSignOut={signOut} onDisconnect={onDisconnect} />
       <main className="content">
-        <Outlet context={{ me, signOut, onDisconnect, refreshMe, refreshChats } satisfies ShellContext} />
+        <Outlet
+          context={{ me, meReady, signOut, onDisconnect, refreshMe, refreshChats } satisfies ShellContext}
+        />
       </main>
       {me?.chatgpt_welcome_pending && (
         <ChatGPTWelcome

@@ -1,6 +1,6 @@
-# GG Playground
+# GG Skills
 
-GG Playground finds out which agent skills actually help. A visitor picks a skill and types a task. The same task runs twice, side by side, in two isolated sandboxes: one agent has the skill and the other doesn't. The visitor sees both answers without knowing which is which, votes for the better one, and the vote reveals the skill side. Counted votes feed a public skill leaderboard.
+GG Skills finds out which agent skills actually help. A visitor picks a skill and types a task. The same task runs twice, side by side, in two isolated sandboxes: one agent has the skill and the other doesn't. The visitor sees both answers without knowing which is which, votes for the better one, and the vote reveals the skill side. Counted votes feed a public skill leaderboard.
 
 ## What's in it
 
