@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ApiError, type Options, type Skill } from "../api";
-import { Composer, findingLine } from "./Composer";
+import { Composer } from "./Composer";
 
 const skill = (id: string, name: string, example: string): Skill => ({
   id,
@@ -92,15 +92,9 @@ test("says what it's doing while it finds skills", async () => {
   render(<Composer options={options} onSubmit={() => {}} busy={false} findSkills={findSkills as never} />);
   await userEvent.type(screen.getByLabelText("Task"), "Make a pitch deck");
   await userEvent.click(screen.getByRole("button", { name: "Find skills" }));
-  expect(screen.getByRole("status")).toHaveTextContent("Finding the best skills for “Make a pitch deck”");
+  expect(screen.getByRole("status")).toHaveTextContent("Finding relevant skills…");
   done([]);
   expect(await screen.findByText(/No skill fits this task yet/)).toBeInTheDocument();
-});
-
-test("the finding line keeps a long task short", () => {
-  const line = findingLine(`Build ${"a very long thing ".repeat(10)}`);
-  expect(line.length).toBeLessThan(90);
-  expect(line.endsWith("…”")).toBe(true);
 });
 
 test("finds again once the task changes", async () => {

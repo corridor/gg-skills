@@ -75,7 +75,7 @@ test("opens files from the file list and from the step that wrote them", async (
 test("shows the tag and working state", () => {
   render(<AnswerColumn {...base} events={[]} files={[]} tag="no skill" working />);
   expect(screen.getByText("no skill")).toBeInTheDocument();
-  expect(screen.getByRole("img", { name: "Working" })).toBeInTheDocument();
+  expect(screen.getByText("Thinking", { selector: ".sr-only" })).toBeInTheDocument();
 });
 
 test("a failed step says so, and text before a later step is quieter commentary", async () => {

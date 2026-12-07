@@ -19,7 +19,7 @@ beforeEach(() => {
 test("sending calls the API and clears the box", async () => {
   send.mockResolvedValue({ turn: 2 });
   const onSent = vi.fn();
-  render(<FollowUpBox chatId="b1" onSent={onSent} onConflict={vi.fn()} />);
+  render(<FollowUpBox chatId="b1" mode="follow-up" onSent={onSent} onConflict={vi.fn()} />);
   const box = screen.getByLabelText("Follow-up for both answers");
   await userEvent.type(box, "Add a footer");
   await userEvent.click(screen.getByRole("button", { name: "Send to both" }));
@@ -29,7 +29,7 @@ test("sending calls the API and clears the box", async () => {
 });
 
 test("send is disabled until something is typed", async () => {
-  render(<FollowUpBox chatId="b1" onSent={vi.fn()} onConflict={vi.fn()} />);
+  render(<FollowUpBox chatId="b1" mode="follow-up" onSent={vi.fn()} onConflict={vi.fn()} />);
   const button = screen.getByRole("button", { name: "Send to both" });
   expect(button).toBeDisabled();
   await userEvent.type(screen.getByLabelText("Follow-up for both answers"), "   ");
@@ -47,7 +47,7 @@ test.each([
   ],
 ])("shows a message for %s and keeps the text", async (err, message) => {
   send.mockRejectedValue(err);
-  render(<FollowUpBox chatId="b1" onSent={vi.fn()} onConflict={vi.fn()} />);
+  render(<FollowUpBox chatId="b1" mode="follow-up" onSent={vi.fn()} onConflict={vi.fn()} />);
   const box = screen.getByLabelText("Follow-up for both answers");
   await userEvent.type(box, "Add a footer");
   await userEvent.click(screen.getByRole("button", { name: "Send to both" }));
@@ -58,7 +58,7 @@ test.each([
 test("another conflict hands back to the page", async () => {
   send.mockRejectedValue(new ApiError(409, { error: "not_ready" }));
   const onConflict = vi.fn();
-  render(<FollowUpBox chatId="b1" onSent={vi.fn()} onConflict={onConflict} />);
+  render(<FollowUpBox chatId="b1" mode="follow-up" onSent={vi.fn()} onConflict={onConflict} />);
   await userEvent.type(screen.getByLabelText("Follow-up for both answers"), "Add a footer");
   await userEvent.click(screen.getByRole("button", { name: "Send to both" }));
   await waitFor(() => expect(onConflict).toHaveBeenCalled());
@@ -66,8 +66,28 @@ test("another conflict hands back to the page", async () => {
 
 test("a signed-out send goes to sign-in", async () => {
   send.mockRejectedValue(new ApiError(401, { error: "login_required" }));
-  render(<FollowUpBox chatId="b1" onSent={vi.fn()} onConflict={vi.fn()} />);
+  render(<FollowUpBox chatId="b1" mode="follow-up" onSent={vi.fn()} onConflict={vi.fn()} />);
   await userEvent.type(screen.getByLabelText("Follow-up for both answers"), "Add a footer");
   await userEvent.click(screen.getByRole("button", { name: "Send to both" }));
   await waitFor(() => expect(api.signIn).toHaveBeenCalled());
+});
+
+test("while the answers are written the bar stays, with a stop button instead of send", async () => {
+  const onStop = vi.fn();
+  render(<FollowUpBox chatId="b1" mode="running" onSent={vi.fn()} onConflict={vi.fn()} onStop={onStop} />);
+  expect(screen.queryByRole("button", { name: "Send to both" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+  expect(onStop).toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+
+test("once the chat is over the bar starts a new chat with what was typed", async () => {
+  const onNewChat = vi.fn();
+  render(
+    <FollowUpBox chatId="b1" mode="new-chat" onSent={vi.fn()} onConflict={vi.fn()} onNewChat={onNewChat} />,
+  );
+  await userEvent.type(screen.getByLabelText("Task for a new chat"), "Make a deck");
+  await userEvent.click(screen.getByRole("button", { name: "Start a new chat" }));
+  expect(onNewChat).toHaveBeenCalledWith("Make a deck");
+  expect(send).not.toHaveBeenCalled();
 });

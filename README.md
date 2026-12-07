@@ -74,7 +74,7 @@ You need Docker with Compose, and Python with [uv](https://docs.astral.sh/uv/). 
 
    Compose runs the database migrations before it starts the API, worker, and gateway.
 
-4. Open [http://localhost:5173](http://localhost:5173). The local stack has a development login, so **Sign in** works without a GitHub app. To sign in as a specific user, run this in the browser console. Add an `email` on the admin domain to sign in as an admin.
+4. Open [http://localhost:5173](http://localhost:5173). The local stack has a development login, so **Sign in** works without a GitHub app. If your `.env` has a GitHub app, **Sign in** goes to GitHub; start the API with `GGSKILLS_DEV=true docker compose up -d api` (or `ggskills api --dev`) and it signs in as the local tester instead. To sign in as a specific user, run this in the browser console. Add an `email` on the admin domain to sign in as an admin.
 
    ```js
    await fetch("/auth/dev-login", {

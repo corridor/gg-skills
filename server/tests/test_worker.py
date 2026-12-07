@@ -482,3 +482,29 @@ async def test_recover_orphans(maker, committed):
     assert rows[followup_turn].status == "ready" and rows[followup_turn].sandboxes_closed_at is not None
     assert rows[finished].status == "voted" and rows[finished].sandboxes_closed_at is None
     assert await followup_status(maker, stuck) == "done"
+
+
+async def test_loop_cancels_a_turn_whose_chat_was_stopped(maker, committed):
+    (chat_id,) = await committed(1)
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow(bid, deps):
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    stop = asyncio.Event()
+    task = asyncio.create_task(worker_loop(deps_for(maker), poll_s=0.02, stop=stop, runner=slow))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        async with maker() as s:  # what the stop endpoint does
+            await s.execute(update(Chat).where(Chat.id == chat_id).values(status="void"))
+            await s.commit()
+        await asyncio.wait_for(cancelled.wait(), 5)
+    finally:
+        stop.set()
+        await task

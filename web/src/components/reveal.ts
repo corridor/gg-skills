@@ -90,7 +90,8 @@ const STOPS: Stop[] = [
   [1, "currentColor"],
 ];
 
-function prismColor(p: number): string {
+/** The colour a settling letter has at `p` (0 just written, 1 settled): accent, amber, plum, then its own ink. */
+export function prismColor(p: number): string {
   if (p >= 1) return "currentColor";
   for (let i = 1; i < STOPS.length; i++) {
     const [at, color] = STOPS[i];

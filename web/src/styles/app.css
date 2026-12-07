@@ -389,9 +389,6 @@ a:hover {
   color: var(--text-low);
 }
 .skills-finding {
-  display: flex;
-  align-items: center;
-  gap: 10px;
   margin: 0;
   padding: 12px;
   font-size: 15px;
@@ -874,6 +871,10 @@ a:hover {
   gap: 8px;
   padding: 14px 24px;
   border-bottom: 1px solid var(--outline-lowest, var(--outline-low));
+  position: sticky;
+  top: var(--mobile-bar, 0px);
+  z-index: 5;
+  background: var(--surface-low);
 }
 .chat-skill {
   font-weight: 600;
@@ -1007,10 +1008,14 @@ a:hover {
   gap: 8px;
 }
 .followup {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
   width: 100%;
   max-width: 1040px;
   margin: 0 auto;
-  padding: 0 24px 24px;
+  padding: 12px 24px 16px;
+  background: linear-gradient(to bottom, transparent, var(--surface-low) 24px);
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1036,6 +1041,11 @@ a:hover {
   font-size: 15px;
   line-height: 22px;
   color: var(--text-high);
+}
+.followup-send.stop {
+  background: var(--text-high);
+  color: var(--surface-lowest);
+  cursor: pointer;
 }
 .followup-send {
   flex: none;
@@ -1566,30 +1576,17 @@ a:hover {
 .answer-text.commentary .md {
   color: var(--text-medium);
 }
-.prism-orb {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: conic-gradient(var(--prism-1), var(--prism-2), var(--prism-3), var(--prism-1));
-  animation:
-    orb-spin 1.6s linear infinite,
-    orb-breathe 1.6s ease-in-out infinite;
+.thinking {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-medium);
 }
-@keyframes orb-spin {
-  to {
-    transform: rotate(360deg);
-  }
+.prism-loop {
+  transition: opacity 0.25s ease;
 }
-@keyframes orb-breathe {
-  50% {
-    opacity: 0.45;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .prism-orb {
-    animation: none;
-  }
+.prism-loop.fading {
+  opacity: 0;
 }
 .tool-group {
   display: flex;
@@ -2240,4 +2237,120 @@ a:hover {
 }
 .usage-table .num-right {
   text-align: right;
+}
+
+/* Mobile: a top bar with a menu button, and the sidebar slides in from the left */
+.mobile-bar,
+.drawer-backdrop {
+  display: none;
+}
+@media (max-width: 767px) {
+  .shell {
+    display: block;
+    --mobile-bar: 52px;
+  }
+  .mobile-bar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    height: var(--mobile-bar);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 8px;
+    background: var(--surface-low);
+  }
+  .mobile-bar .brand {
+    padding: 0;
+    flex: 1;
+    justify-content: center;
+  }
+  .icon-btn {
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-high);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .icon-btn:hover {
+    background: var(--surface-medium);
+  }
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 40;
+    width: min(300px, 84vw);
+    max-width: none;
+    height: 100dvh;
+    overflow-y: auto;
+    border: 0;
+    border-right: 1px solid var(--outline-low);
+    background: var(--surface-lowest);
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition:
+      transform 0.25s ease,
+      visibility 0s linear 0.25s;
+  }
+  .sidebar.open {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.25s ease;
+  }
+  .drawer-backdrop {
+    display: block;
+    border: 0;
+    padding: 0;
+    position: fixed;
+    inset: 0;
+    z-index: 30;
+    background: rgb(0 0 0 / 45%);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease;
+  }
+  .drawer-backdrop.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .content {
+    min-height: calc(100dvh - var(--mobile-bar));
+    padding: 12px;
+    justify-content: flex-start;
+  }
+  .content:has(> .chat) {
+    padding: 0;
+  }
+  .chat-head {
+    padding: 10px 16px;
+  }
+  .chat-body {
+    padding: 16px;
+    gap: 20px;
+  }
+  .task-bubble {
+    max-width: 88%;
+  }
+  .followup {
+    padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+  }
+  .composer textarea {
+    padding: 16px 16px 10px;
+    font-size: 16px;
+  }
+  .composer-row {
+    padding: 10px 10px 10px 14px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .drawer-backdrop {
+    transition: none;
+  }
 }

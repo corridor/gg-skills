@@ -18,7 +18,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette import EventSourceResponse, ServerSentEvent
 
@@ -376,6 +376,40 @@ def router(
             )
             chat.status = "voted"
             # the chat is over: ask the worker holding its sandboxes to shut them down
+            await session.merge(ChatClosure(chat_id=chat.id))
+            await session.commit()
+            return JSONResponse(await chat_json(session, chat, user), headers=NO_STORE)
+
+    @r.post("/api/chats/{chat_id}/stop")
+    async def stop(request: Request, chat_id: str) -> Response:
+        """The owner stops a queued or running chat. It ends there and doesn't count; the worker sees the chat is no
+        longer running, cancels its turn and shuts its sandboxes down."""
+        parsed = _parse_id(chat_id)
+        async with sessionmaker() as session:
+            user = await current_user(request, session)
+            if user is None:
+                return error_response(401, "login_required")
+            if parsed is None:
+                return _not_found()
+            chat = await session.get(Chat, parsed, with_for_update=True, populate_existing=True)
+            if chat is None:
+                return _not_found()
+            if chat.user_id != user.id:
+                return error_response(403, "not_owner")
+            if chat.status not in ("queued", "running"):
+                return error_response(409, "not_running")
+            chat.status = "void"
+            chat.result = None
+            chat.result_source = None
+            chat.counted = False
+            chat.failure = {"side": "both", "reason": "stopped"}
+            chat.finished_at = datetime.now(UTC)
+            # a follow-up the worker hasn't picked up yet must never run
+            await session.execute(
+                update(ChatFollowup)
+                .where(ChatFollowup.chat_id == chat.id, ChatFollowup.status == "queued")
+                .values(status="done")
+            )
             await session.merge(ChatClosure(chat_id=chat.id))
             await session.commit()
             return JSONResponse(await chat_json(session, chat, user), headers=NO_STORE)

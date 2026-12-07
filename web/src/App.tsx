@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { BrowserRouter, Outlet, Route, Routes } from "react-router";
+import { BrowserRouter, Link, Outlet, Route, Routes, useLocation } from "react-router";
 import { type ChatSummary, getMe, getMyChats, logout, type Me } from "./api";
 import { ChatGPTWelcome } from "./components/ChatGPTConnect";
 import { Sidebar } from "./components/Sidebar";
@@ -23,6 +23,10 @@ function Shell() {
   const [me, setMe] = useState<Me | null>(null);
   const [meReady, setMeReady] = useState(false);
   const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [navOpen, setNavOpen] = useState(false);
+  const { pathname } = useLocation();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: close the drawer whenever the page changes
+  useEffect(() => setNavOpen(false), [pathname]);
 
   const refreshMe = useCallback(() => {
     getMe()
@@ -53,7 +57,53 @@ function Shell() {
 
   return (
     <div className="shell">
-      <Sidebar me={me} chats={chats} onSignOut={signOut} onDisconnect={onDisconnect} />
+      <header className="mobile-bar">
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Open menu"
+          aria-expanded={navOpen}
+          onClick={() => setNavOpen(true)}
+        >
+          <svg
+            width="22"
+            height="22"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <path d="M4 7h16M4 12h10M4 17h16" />
+          </svg>
+        </button>
+        <Link to="/" className="brand">
+          GG Skills
+        </Link>
+        <Link to="/" className="icon-btn" aria-label="New chat">
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+          </svg>
+        </Link>
+      </header>
+      <div
+        className={navOpen ? "drawer-backdrop open" : "drawer-backdrop"}
+        onClick={() => setNavOpen(false)}
+        aria-hidden="true"
+      />
+      <Sidebar me={me} chats={chats} onSignOut={signOut} onDisconnect={onDisconnect} open={navOpen} />
       <main className="content">
         <Outlet
           context={{ me, meReady, signOut, onDisconnect, refreshMe, refreshChats } satisfies ShellContext}

@@ -14,13 +14,14 @@ import {
   openChatStream,
   type Side,
   signIn,
+  stopChat,
   voteChat,
 } from "../api";
 import { AnswerColumn } from "../components/AnswerColumn";
 import { ChatGPTSignIn } from "../components/ChatGPTConnect";
 import { ConsentDialog } from "../components/ConsentDialog";
 import { FileCanvas } from "../components/FileCanvas";
-import { FollowUpBox } from "../components/FollowUpBox";
+import { type BarMode, FollowUpBox } from "../components/FollowUpBox";
 import { SourceLink } from "../components/SourceLink";
 import { VoteBar } from "../components/VoteBar";
 import { errorMessage } from "./StartPage";
@@ -38,6 +39,45 @@ const finished = (events: ChatEvent[]) => events.some((e) => e.kind === "done" |
 // a follow-up turn is still working even though the earlier turns finished
 const currentTurn = (b: Chat) => b.events.filter((e) => e.turn === b.turn);
 
+/** How close to the bottom (px) still counts as "at the bottom", so a little scroll wobble doesn't stop following. */
+const FOLLOW_SLACK = 120;
+
+/**
+ * While answers are being written, keeps the page scrolled to its bottom as the text grows, the way a chat app does.
+ * Scrolling up stops following; scrolling back to the bottom starts it again.
+ */
+function useFollowBottom(body: React.RefObject<HTMLElement | null>, active: boolean) {
+  const following = useRef(true);
+  useEffect(() => {
+    if (!active) return;
+    const el = body.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const root = document.scrollingElement ?? document.documentElement;
+    const atBottom = () => root.scrollHeight - (root.scrollTop + window.innerHeight) <= FOLLOW_SLACK;
+    following.current = true;
+    const onScroll = () => {
+      following.current = atBottom();
+    };
+    // a wheel or touch upwards is the reader taking over, even before the page has moved far
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) following.current = false;
+    };
+    const follow = () => {
+      if (following.current) window.scrollTo({ top: root.scrollHeight, behavior: "instant" });
+    };
+    const grows = new ResizeObserver(follow);
+    grows.observe(el);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("wheel", onWheel, { passive: true });
+    follow();
+    return () => {
+      grows.disconnect();
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("wheel", onWheel);
+    };
+  }, [body, active]);
+}
+
 export function ChatPage() {
   const { id = "" } = useParams();
   const { refreshChats, refreshMe } = useOutletContext<ShellContext>();
@@ -47,6 +87,7 @@ export function ChatPage() {
   const [lost, setLost] = useState(false);
   const [voting, setVoting] = useState(false);
   const [rerunning, setRerunning] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [consent, setConsent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [canvas, setCanvas] = useState<{ side: Side; path: string } | null>(null);
@@ -55,6 +96,8 @@ export function ChatPage() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset when the chat id changes
   useEffect(() => setCanvas(null), [id]);
   const statusRef = useRef<string | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  useFollowBottom(bodyRef, chat?.status === "running");
   const seq = useRef(0);
 
   // Snapshots replace everything; only the newest request may apply, so a slow
@@ -147,6 +190,21 @@ export function ChatPage() {
     }
   };
 
+  const stop = async () => {
+    setStopping(true);
+    setError(null);
+    try {
+      await apply(() => stopChat(id));
+      refreshChats();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) signIn();
+      else if (e instanceof ApiError && e.status === 409) await refetch();
+      else setError(errorMessage(e));
+    } finally {
+      setStopping(false);
+    }
+  };
+
   const runAgain = async () => {
     if (!chat) return;
     setRerunning(true);
@@ -212,6 +270,7 @@ export function ChatPage() {
   const planLimited = chat.failure_reason === "plan_limit";
   const dailyLimited = chat.failure_reason === "daily_limit";
   const chatgptDisconnected = chat.failure_reason === "chatgpt_disconnected";
+  const stopped = chat.failure_reason === "stopped";
   const running = chat.status === "running";
   const tagFor = (side: Side) =>
     reveal ? (reveal.skill_side === side ? `with ${chat.skill.name}` : "no skill") : null;
@@ -228,6 +287,13 @@ export function ChatPage() {
       working={running && !finished(sideEvents(currentTurn(chat), side))}
     />
   );
+  // The bar at the bottom is always there: a follow-up while the chat takes one, a stop button while its owner
+  // waits on the answers, otherwise the start of a new chat.
+  const barMode: BarMode = chat.can_follow_up
+    ? "follow-up"
+    : chat.is_owner && (chat.status === "queued" || running)
+      ? "running"
+      : "new-chat";
   const other = reveal ? (reveal.skill_side === "a" ? "B" : "A") : "";
 
   return (
@@ -240,7 +306,7 @@ export function ChatPage() {
           {chat.billing === "chatgpt" && " · your ChatGPT plan"}
         </span>
       </div>
-      <div className="chat-body">
+      <div className="chat-body" ref={bodyRef}>
         <div className="task-bubble">{chat.task}</div>
         {chat.status === "queued" && (
           <p
@@ -264,7 +330,9 @@ export function ChatPage() {
         )}
         {chat.status === "void" && !loadFailed && (
           <div className="verdict-block">
-            {planLimited ? (
+            {stopped ? (
+              <p className="verdict">You stopped this chat. It doesn't count.</p>
+            ) : planLimited ? (
               <>
                 <strong>Usage limit reached</strong>
                 <p className="verdict">
@@ -323,9 +391,16 @@ export function ChatPage() {
           </p>
         )}
       </div>
-      {chat.can_follow_up && (
-        <FollowUpBox chatId={id} onSent={() => void refetch()} onConflict={() => void refetch()} />
-      )}
+      <FollowUpBox
+        key={barMode}
+        chatId={id}
+        mode={barMode}
+        onSent={() => void refetch()}
+        onConflict={() => void refetch()}
+        onStop={() => void stop()}
+        stopping={stopping}
+        onNewChat={(task) => navigate("/", { state: { task } })}
+      />
       {consent && <ConsentDialog busy={rerunning} onAgree={agree} onCancel={() => setConsent(false)} />}
       {canvas && (
         <FileCanvas

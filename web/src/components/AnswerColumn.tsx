@@ -4,7 +4,7 @@ import { fileKind } from "./files";
 import type { FileRefs } from "./Markdown";
 import { useReveal } from "./reveal";
 import { ToolStep } from "./ToolStep";
-import { Typed } from "./Typed";
+import { PrismSweep, Typed } from "./Typed";
 import { buildTimeline, type TextItem, type TimelineItem, type ToolItem, touchedFile } from "./timeline";
 
 // The renderer (markdown, KaTeX, highlighting) is most of the bundle, so it loads with the first answer.
@@ -229,7 +229,6 @@ export function AnswerColumn({
     <section className="answer" aria-labelledby={labelId} aria-busy={working}>
       <div className="answer-head">
         <h2 id={labelId}>{label}</h2>
-        {working && <span className="prism-orb" role="img" aria-label="Working" />}
         {tag && <span className="answer-tag">{tag}</span>}
       </div>
       {blocks(items).map((b) =>
@@ -263,6 +262,12 @@ export function AnswerColumn({
             fresh={fresh}
           />
         ),
+      )}
+      {working && (
+        // Under the newest text, like the last line of a reply still being written.
+        <p className="thinking" role="status">
+          <PrismSweep text="Thinking" />
+        </p>
       )}
       {failed && <p className="muted">This answer didn't finish.</p>}
       {fileUrl && !working && <ImageStrip paths={unshown} url={fileUrl} onOpen={onOpenFile} />}

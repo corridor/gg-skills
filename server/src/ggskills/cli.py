@@ -69,7 +69,17 @@ def _make_finder(settings: Settings, sessionmaker):
 
 
 @app.command("api")
-def api_cmd(port: Annotated[int, typer.Option("--port")] = 8080) -> None:
+def api_cmd(
+    port: Annotated[int, typer.Option("--port")] = 8080,
+    dev: Annotated[
+        bool,
+        typer.Option(
+            "--dev",
+            envvar="GGSKILLS_DEV",
+            help="Local development: Sign in always signs in as the local tester, whatever GitHub app is configured.",
+        ),
+    ] = False,
+) -> None:
     """Run the web API: sign-in, chats and their live stream, voting, file previews, catalog, leaderboard."""
     import logging
 
@@ -83,8 +93,12 @@ def api_cmd(port: Annotated[int, typer.Option("--port")] = 8080) -> None:
     logging.basicConfig(level=logging.INFO)
     log = logging.getLogger("ggskills.api")
     settings = Settings()
+    if dev:
+        # Overrides the environment: a GitHub app in .env must not send a local visitor to GitHub.
+        settings = settings.model_copy(update={"dev_login": True, "github_client_id": "", "github_client_secret": ""})
+        log.warning("--dev: Sign in signs in as the local tester. Never use this on a public server")
     moderator = make_moderator(settings)
-    if not settings.github_client_id:
+    if not settings.github_client_id and not dev:
         log.warning("GGSKILLS_GITHUB_CLIENT_ID is not set: GitHub sign-in will not work")
     github = GitHubOAuthClient(
         settings.github_client_id,

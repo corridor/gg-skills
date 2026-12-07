@@ -8,7 +8,7 @@ whatever a previous worker left behind.
 import asyncio
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, func, select, update
@@ -156,6 +156,23 @@ async def _claim_followup(deps: RunnerDeps) -> tuple[uuid.UUID, uuid.UUID, str] 
         return claimed
 
 
+async def _cancel_stopped(deps: RunnerDeps, turns: Mapping[asyncio.Task[None], uuid.UUID]) -> None:
+    """Cancels the turns whose chat has ended meanwhile (its owner stopped it). Cancelling a turn shuts its
+    sandboxes down and revokes its tokens; the chat's outcome, already saved by the API, is left as it is."""
+    if not turns:
+        return
+    async with deps.sessionmaker() as session:
+        ended = set(
+            (
+                await session.scalars(select(Chat.id).where(Chat.id.in_(set(turns.values())), Chat.status == "void"))
+            ).all()
+        )
+    for task, chat_id in turns.items():
+        if chat_id in ended and not task.done():
+            log.info("chat %s: stopped by its owner; cancelling its turn", chat_id)
+            task.cancel()
+
+
 async def _look_after_sandboxes(deps: RunnerDeps) -> None:
     """Closes the sandboxes the API asked to close (on a vote), then reaps idle and old ones."""
     if deps.registry is None:
@@ -192,14 +209,21 @@ async def worker_loop(
         log.exception("recovering chats left by a previous worker failed")
 
     running: set[asyncio.Task[None]] = set()
+    turns: dict[asyncio.Task[None], uuid.UUID] = {}
 
-    def start(coro) -> None:
+    def start(chat_id: uuid.UUID, coro) -> None:
         task = asyncio.create_task(coro)
         running.add(task)
+        turns[task] = chat_id
         task.add_done_callback(running.discard)
+        task.add_done_callback(lambda t: turns.pop(t, None))
 
     try:
         while not stop.is_set():
+            try:
+                await _cancel_stopped(deps, turns)
+            except Exception:
+                log.exception("checking for stopped chats failed")
             try:
                 await _look_after_sandboxes(deps)
             except Exception:
@@ -209,12 +233,12 @@ async def worker_loop(
                     claimed = await _claim_followup(deps)
                     if claimed is None:
                         break
-                    start(_run_followup(*claimed, deps, followup_runner))
+                    start(claimed[1], _run_followup(*claimed, deps, followup_runner))
                 while len(running) < deps.settings.max_concurrent_chats:
                     chat_id = await _claim(deps)
                     if chat_id is None:
                         break
-                    start(_run(chat_id, deps, runner))
+                    start(chat_id, _run(chat_id, deps, runner))
             except Exception:
                 log.exception("claiming a chat failed")
             try:

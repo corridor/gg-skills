@@ -254,7 +254,7 @@ test("a sent follow-up refetches and both answers show they're working on the ne
   await userEvent.click(screen.getByRole("button", { name: "Send to both" }));
   expect(api.sendFollowUp).toHaveBeenCalledWith("b1", "Add a footer");
   // turn 1's "done" events don't count for turn 2
-  await waitFor(() => expect(screen.getAllByRole("img", { name: "Working" })).toHaveLength(2));
+  await waitFor(() => expect(screen.getAllByText("Thinking", { selector: ".sr-only" })).toHaveLength(2));
   expect(screen.queryByText("Which is better?")).not.toBeInTheDocument();
 });
 

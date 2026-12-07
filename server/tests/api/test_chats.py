@@ -699,3 +699,28 @@ async def test_skill_name_is_masked_until_the_vote(make_api, db_session):
         await db_session.flush()
         after = (await c.get(f"/api/chats/{chat.id}")).json()["events"]
         assert after[0]["payload"]["text"] == "Frontend Design done"
+
+
+async def test_stop_ends_a_running_chat_without_counting_it(make_api, db_session):
+    api = make_api()
+    async with api.signed_in("sami") as owner, api.signed_in("other") as stranger:
+        user = await user_by_login(db_session, "sami")
+        _, version = await make_skill(db_session)
+        chat = await make_chat(db_session, user=user, version=version, status="running", turn=2)
+        db_session.add(ChatFollowup(chat_id=chat.id, turn=2, text="Add a footer"))
+        await db_session.flush()
+
+        assert (await stranger.post(f"/api/chats/{chat.id}/stop")).status_code == 403
+        r = await owner.post(f"/api/chats/{chat.id}/stop")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == "void" and body["failure_reason"] == "stopped"
+        assert body["can_vote"] is False and body["can_follow_up"] is False
+
+        await db_session.refresh(chat)
+        assert chat.counted is False
+        followups = (await db_session.scalars(select(ChatFollowup.status).where(ChatFollowup.chat_id == chat.id))).all()
+        assert followups == ["done"]
+        assert await db_session.get(ChatClosure, chat.id) is not None
+        # a finished chat can't be stopped
+        assert (await owner.post(f"/api/chats/{chat.id}/stop")).json()["error"] == "not_running"

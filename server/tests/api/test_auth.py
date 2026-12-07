@@ -190,3 +190,4 @@ async def test_github_login_signs_in_the_local_tester_without_a_github_app(make_
         me = await c.get("/api/me")
         assert me.status_code == 200
         assert me.json()["login"] == "local-tester"
+        assert me.json()["is_admin"] is True  # the developer: no daily limits

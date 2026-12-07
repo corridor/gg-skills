@@ -187,6 +187,7 @@ export const voteChat = (id: string, choice: Choice) =>
   post<Chat>(`/api/chats/${encodeURIComponent(id)}/vote`, { choice });
 export const sendFollowUp = (id: string, text: string) =>
   post<{ turn: number }>(`/api/chats/${encodeURIComponent(id)}/messages`, { text });
+export const stopChat = (id: string) => post<Chat>(`/api/chats/${encodeURIComponent(id)}/stop`);
 export const getMyChats = () => request<ChatSummary[]>("/api/my/chats");
 export const logout = () => post<void>("/auth/logout");
 export const devLogin = (login: string) => post<Me>("/auth/dev-login", { login });

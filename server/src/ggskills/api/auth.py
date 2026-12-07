@@ -224,10 +224,14 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
     async def github_login(request: Request) -> Response:
         if settings.dev_login and not settings.github_client_id:
             # A local stack with no GitHub app: sign in as the local tester instead of sending the visitor to a
-            # GitHub page that can't exist.
+            # GitHub page that can't exist. The tester is the developer, so an admin: no daily limits, admin views.
             async with sessionmaker() as session:
                 user = await _upsert_user(
-                    session, _dev_github_id(LOCAL_TESTER), LOCAL_TESTER, datetime.now(UTC) - DEV_ACCOUNT_AGE
+                    session,
+                    _dev_github_id(LOCAL_TESTER),
+                    LOCAL_TESTER,
+                    datetime.now(UTC) - DEV_ACCOUNT_AGE,
+                    admin_login=True,
                 )
                 await session.commit()
             _sign_in(request, user)

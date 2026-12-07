@@ -40,7 +40,9 @@ FIRST_TURN = 1
 STDERR_LOG_CHARS = 1000
 CLOSE_TIMEOUT_S = 30.0
 
-FailureReason = Literal["timeout", "token_cap", "crashed", "infra", "plan_limit", "daily_limit", "chatgpt_disconnected"]
+FailureReason = Literal[
+    "timeout", "token_cap", "crashed", "infra", "plan_limit", "daily_limit", "chatgpt_disconnected", "stopped"
+]
 
 
 class SandboxRegistry:

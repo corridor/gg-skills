@@ -45,6 +45,7 @@ services:
     environment:
       GGSKILLS_DATABASE_URL: postgresql+asyncpg://ggskills:ggskills@db:5432/ggskills
       GGSKILLS_DEV_LOGIN: ${GGSKILLS_DEV_LOGIN:-true}
+      GGSKILLS_DEV: ${GGSKILLS_DEV:-false}
       GGSKILLS_FILES_DIR: /data/files
       GGSKILLS_EMBEDDING_CACHE_DIR: /data/models
     volumes:

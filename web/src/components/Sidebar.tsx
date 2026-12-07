@@ -8,6 +8,8 @@ type Props = {
   chats: ChatSummary[];
   onSignOut: () => void;
   onDisconnect: () => void;
+  /** On a phone the sidebar is a drawer; this says whether it is slid in. */
+  open?: boolean;
 };
 
 const icon = (children: React.ReactNode) => (
@@ -26,7 +28,7 @@ const icon = (children: React.ReactNode) => (
   </svg>
 );
 
-export function Sidebar({ me, chats, onSignOut, onDisconnect }: Props) {
+export function Sidebar({ me, chats, onSignOut, onDisconnect, open = false }: Props) {
   const [disconnecting, setDisconnecting] = useState(false);
   const [disconnectFailed, setDisconnectFailed] = useState(false);
 
@@ -44,7 +46,7 @@ export function Sidebar({ me, chats, onSignOut, onDisconnect }: Props) {
   };
 
   return (
-    <aside className="sidebar" aria-label="Sidebar">
+    <aside className={open ? "sidebar open" : "sidebar"} aria-label="Sidebar">
       <div className="brand-row">
         <NavLink to="/" className="brand">
           <span>GG Skills</span>

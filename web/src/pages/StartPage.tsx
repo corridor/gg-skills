@@ -24,7 +24,9 @@ export function StartPage() {
   const [params, setParams] = useSearchParams();
   const chatgptUnavailable = params.get("chatgpt") === "unavailable";
   // A skill picked in the Library arrives with the navigation.
-  const fromLibrary = (useLocation().state as { skill?: Skill } | null)?.skill;
+  // A skill picked in the Library, or a task typed at the bottom of a finished chat, arrives with the navigation.
+  const arrived = useLocation().state as { skill?: Skill; task?: string } | null;
+  const fromLibrary = arrived?.skill;
   const [options, setOptions] = useState<Options | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -117,7 +119,8 @@ export function StartPage() {
         <Composer
           options={options}
           initialSkill={fromLibrary}
-          key={fromLibrary?.id ?? "new"}
+          initialTask={arrived?.task}
+          key={fromLibrary?.id ?? arrived?.task ?? "new"}
           onSubmit={submit}
           busy={busy}
           chatgptConnected={me?.chatgpt_connected}

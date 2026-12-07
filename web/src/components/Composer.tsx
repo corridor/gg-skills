@@ -12,7 +12,7 @@ import { ChatGPTConnect } from "./ChatGPTConnect";
 import { PillPicker } from "./PillPicker";
 import { starsLabel } from "./SkillLibrary";
 import { SourceLink } from "./SourceLink";
-import { Typed } from "./Typed";
+import { PrismLoop } from "./Typed";
 
 export type ChatRequest = {
   skillId: string;
@@ -29,6 +29,8 @@ type Props = {
   chatgptConnected?: boolean;
   /** A skill picked in the Library, ready to try. */
   initialSkill?: Skill;
+  /** A task typed into the bar at the bottom of a finished chat, to start a new chat with. */
+  initialTask?: string;
   /** Asks the skill finder for the skills that fit a task; defaults to the API. */
   findSkills?: (task: string) => Promise<SuggestedSkill[]>;
   /** No one is signed in: the box asks them to sign in with GitHub and nothing can be sent. */
@@ -47,13 +49,6 @@ function findError(e: unknown): string {
   if (e instanceof ApiError && e.code === "finder_unavailable")
     return "The skill finder isn't available right now. Pick a skill from the Library instead.";
   return "Couldn't find skills. Try again.";
-}
-
-/** What the visitor reads while the finder works, naming their task (cut short if it's long). */
-export function findingLine(task: string): string {
-  const oneLine = task.replace(/\s+/g, " ");
-  const short = oneLine.length > 60 ? `${oneLine.slice(0, 57).trimEnd()}…` : oneLine;
-  return `Finding the best skills for “${short}”`;
 }
 
 function SkillRow({
@@ -113,10 +108,11 @@ export function Composer({
   busy,
   chatgptConnected,
   initialSkill,
+  initialTask = "",
   findSkills = recommendSkills,
   signedOut = false,
 }: Props) {
-  const [task, setTask] = useState("");
+  const [task, setTask] = useState(initialTask);
   const [skill, setSkill] = useState<Skill | undefined>(initialSkill);
   const [harnessId, setHarnessId] = useState<string>();
   const [model, setModel] = useState<string>();
@@ -211,11 +207,7 @@ export function Composer({
         {finding.state === "finding" && (
           <div className="skills-section" role="status">
             <p className="skills-finding">
-              <span className="prism-orb" aria-hidden="true" />
-              {/* One box for the text: its settling letters are separate spans, and must not become flex items. */}
-              <span>
-                <Typed text={findingLine(trimmed)} animate />
-              </span>
+              <PrismLoop text="Finding relevant skills…" />
             </p>
           </div>
         )}
