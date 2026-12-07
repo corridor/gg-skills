@@ -7,7 +7,7 @@ GG Skills finds out which agent skills actually help. A visitor picks a skill an
 - **Blind side-by-side chats.** Claude Code, Codex, and Gemini CLI run in sandboxes with no internet access. Their output streams live into two answer columns as text, tool calls, and file changes. The skill's name is masked until the vote so it can't give the answer away.
 - **Follow-ups.** After the first answers, the visitor can send more messages, and both sides get them, for up to `GGSKILLS_MAX_TURNS` turns.
 - **A file canvas for nearly any file the agents make.** It shows code with syntax highlighting, rendered HTML, Markdown, and SVG pages. It also shows PDF, Word, Excel, CSV, PowerPoint, Jupyter notebooks, images, audio, video, zip archives, and fonts. Other files show as text, or as a hex dump if they aren't text.
-- **A skill catalog from all of GitHub.** It holds thousands of openly licensed skills, imported once into Postgres. Each skill has a category, example tasks, and a **Source** link to its original folder on GitHub.
+- **A skill catalog from all of GitHub.** It holds thousands of skills, the most starred first, imported into Postgres. Each skill has a category, example tasks, its GitHub stars, and a **Source** link to its original folder on GitHub. The library filters by stars and sorts by use, stars, newness, or name.
 - **A skill picker.** It has search, category filters, and a source link on every skill.
 - **A skill finder.** A visitor describes their task and an agent suggests the three skills that fit it best, each with a reason. The agent searches the catalog by meaning with a small local embedding model, so searching costs no tokens.
 - **A leaderboard.** It shows how often each skill's side wins, overall or per harness.

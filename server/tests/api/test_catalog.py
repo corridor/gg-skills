@@ -49,6 +49,12 @@ async def test_skills_search(make_api, db_session):
         assert await names(q=f"pdf%{tag}") == []  # % is literal
         assert await names(q=f"pdf_{tag}") == [pdf.name]
         assert retired.name not in await names(q=tag)
+        front.stars, pdf.stars = 50, 2000
+        await db_session.flush()
+        assert await names(q=tag, sort="stars") == [pdf.name, front.name]
+        assert await names(q=tag, min_stars=1000) == [pdf.name]
+        assert await names(q=tag, sort="name") == sorted([front.name, pdf.name])
+        assert (await c.get("/api/skills", params={"sort": "random"})).status_code == 400
         assert (await c.get("/api/skills", params={"limit": 0})).status_code == 400
 
         body = (await c.get("/api/skills", params={"q": f"frontend-{tag}"})).json()

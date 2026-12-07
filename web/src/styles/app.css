@@ -689,6 +689,35 @@ a:hover {
   font: inherit;
   font-size: 16px;
 }
+.skill-controls {
+  display: flex;
+  gap: 8px;
+}
+.skill-controls select {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--outline-low);
+  border-radius: 8px;
+  background: var(--surface-lowest);
+  color: var(--text-high);
+  font: inherit;
+  font-size: 13px;
+}
+@media (max-width: 640px) {
+  .skill-search {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 10px 16px;
+  }
+  .skill-controls {
+    width: 100%;
+  }
+  .skill-controls label,
+  .skill-controls select {
+    flex: 1;
+    width: 100%;
+  }
+}
 .skill-body {
   display: flex;
   flex: 1;

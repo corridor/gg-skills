@@ -56,9 +56,26 @@ test("searches by text and filters by category", async () => {
   await userEvent.click(
     within(screen.getByRole("group", { name: "Categories" })).getByRole("button", { name: /coding/ }),
   );
-  await waitFor(() => expect(search).toHaveBeenLastCalledWith("", "coding", 0, expect.any(AbortSignal)));
+  const called = (filters: object) =>
+    waitFor(() =>
+      expect(search).toHaveBeenLastCalledWith(expect.objectContaining(filters), 0, expect.any(AbortSignal)),
+    );
+  await called({ q: "", category: "coding", minStars: 0, sort: "popular" });
   await userEvent.type(screen.getByRole("searchbox"), "gam");
-  await waitFor(() => expect(search).toHaveBeenLastCalledWith("gam", "coding", 0, expect.any(AbortSignal)));
+  await called({ q: "gam", category: "coding" });
+});
+
+test("filters by stars and sorts", async () => {
+  const search = renderLibrary();
+  await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Stars" }), "1k+ stars");
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Sort by" }), "Most stars");
+  await waitFor(() =>
+    expect(search).toHaveBeenLastCalledWith(
+      { q: "", category: "", minStars: 1000, sort: "stars" },
+      0,
+      expect.any(AbortSignal),
+    ),
+  );
 });
 
 test("picking a skill opens a new chat with it", async () => {

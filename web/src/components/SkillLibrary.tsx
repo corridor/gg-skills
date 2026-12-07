@@ -1,16 +1,26 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import type { Skill, SkillCategories } from "../api";
 import { SourceLink } from "./SourceLink";
 
 export const PAGE_SIZE = 40;
 const SEARCH_DELAY_MS = 250;
 
-export type SearchSkills = (
-  q: string,
-  category: string,
-  offset: number,
-  signal: AbortSignal,
-) => Promise<Skill[]>;
+export type SkillSort = "popular" | "stars" | "newest" | "name";
+export type SkillFilters = { q: string; category: string; minStars: number; sort: SkillSort };
+export type SearchSkills = (filters: SkillFilters, offset: number, signal: AbortSignal) => Promise<Skill[]>;
+
+const STAR_FLOORS = [
+  { value: 0, label: "Any stars" },
+  { value: 100, label: "100+ stars" },
+  { value: 1000, label: "1k+ stars" },
+  { value: 10000, label: "10k+ stars" },
+];
+const SORTS: { value: SkillSort; label: string }[] = [
+  { value: "popular", label: "Most used" },
+  { value: "stars", label: "Most stars" },
+  { value: "newest", label: "Newest" },
+  { value: "name", label: "Name" },
+];
 export type LoadCategories = (signal: AbortSignal) => Promise<SkillCategories>;
 
 type Props = {
@@ -28,6 +38,8 @@ export const starsLabel = (n: number) =>
 export function SkillLibrary({ onPick, search, loadCategories }: Props) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
+  const [minStars, setMinStars] = useState(0);
+  const [sort, setSort] = useState<SkillSort>("popular");
   const [cats, setCats] = useState<SkillCategories>();
   const [skills, setSkills] = useState<Skill[]>([]);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
@@ -43,13 +55,18 @@ export function SkillLibrary({ onPick, search, loadCategories }: Props) {
     return () => ctrl.abort();
   }, [loadCategories]);
 
-  // A new query or category starts the list over; typing waits for a pause, a category click doesn't.
+  const filters = useMemo(
+    () => ({ q: query.trim(), category, minStars, sort }),
+    [query, category, minStars, sort],
+  );
+
+  // New filters start the list over; typing waits for a pause, a click doesn't.
   useEffect(() => {
     const ctrl = new AbortController();
     setState("loading");
     const timer = setTimeout(
       () => {
-        search(query.trim(), category, 0, ctrl.signal)
+        search(filters, 0, ctrl.signal)
           .then((found) => {
             if (ctrl.signal.aborted) return;
             setSkills(found);
@@ -60,17 +77,17 @@ export function SkillLibrary({ onPick, search, loadCategories }: Props) {
             if (!ctrl.signal.aborted) setState("failed");
           });
       },
-      query ? SEARCH_DELAY_MS : 0,
+      filters.q ? SEARCH_DELAY_MS : 0,
     );
     return () => {
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [query, category, search]);
+  }, [filters, search]);
 
   const loadMore = () => {
     setLoadingMore(true);
-    search(query.trim(), category, skills.length, new AbortController().signal)
+    search(filters, skills.length, new AbortController().signal)
       .then((found) => {
         setSkills((before) => [...before, ...found]);
         setMore(found.length === PAGE_SIZE);
@@ -108,6 +125,28 @@ export function SkillLibrary({ onPick, search, loadCategories }: Props) {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
+        <div className="skill-controls">
+          <label>
+            <span className="sr-only">Stars</span>
+            <select value={minStars} onChange={(e) => setMinStars(Number(e.target.value))}>
+              {STAR_FLOORS.map((f) => (
+                <option key={f.value} value={f.value}>
+                  {f.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <span className="sr-only">Sort by</span>
+            <select value={sort} onChange={(e) => setSort(e.target.value as SkillSort)}>
+              {SORTS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
       </div>
       <div className="skill-body">
         <fieldset className="skill-cats">

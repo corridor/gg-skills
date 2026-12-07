@@ -171,9 +171,22 @@ export const disconnectChatGPT = () => request<void>("/api/me/chatgpt", { method
 export const acknowledgeChatGPTWelcome = () => post<void>("/api/me/chatgpt/welcome");
 export const giveConsent = () => post<void>("/api/me/consent");
 export const getOptions = () => request<Options>("/api/options");
-export const getSkills = (q = "", limit = 20, signal?: AbortSignal, category = "", offset = 0) =>
+export type SkillQuery = { category?: string; offset?: number; minStars?: number; sort?: string };
+export const getSkills = (
+  q = "",
+  limit = 20,
+  signal?: AbortSignal,
+  { category = "", offset = 0, minStars = 0, sort = "popular" }: SkillQuery = {},
+) =>
   request<Skill[]>(
-    `/api/skills?${new URLSearchParams({ q, category, limit: String(limit), offset: String(offset) })}`,
+    `/api/skills?${new URLSearchParams({
+      q,
+      category,
+      min_stars: String(minStars),
+      sort,
+      limit: String(limit),
+      offset: String(offset),
+    })}`,
     { signal },
   );
 export type SkillCategories = { total: number; categories: { name: string; count: number }[] };
