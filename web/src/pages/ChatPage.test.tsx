@@ -33,6 +33,7 @@ const chat = (over: Partial<Chat> = {}): Chat => ({
   harness_label: "Claude Code",
   model: "Sonnet 5.5",
   billing: "corridor",
+  mode: "test",
   task: "Build a landing page",
   turn: 1,
   max_turns: 3,
@@ -224,9 +225,64 @@ test("a void chat can be run again with the same settings", async () => {
       harness: "claude-code",
       model: "Sonnet 5.5",
       task: "Build a landing page",
+      mode: "test",
     }),
   );
   await waitFor(() => expect(ctx.refreshChats).toHaveBeenCalled());
+});
+
+const used = (over: Partial<Chat> = {}) =>
+  chat({
+    mode: "use",
+    can_vote: false,
+    events: [
+      ev(1, "a", "skill_loaded", { skill: "frontend-design" }),
+      ev(2, "a", "text", { text: "Here is your page." }),
+      ev(3, "a", "done", {}),
+    ],
+    files: { a: ["index.html"], b: [] },
+    ...over,
+  });
+
+test("a chat that just uses the skill shows one answer with the skill and no vote", async () => {
+  vi.mocked(api.getChat).mockResolvedValue(used());
+  renderPage();
+  expect(await screen.findByText("Here is your page.")).toBeInTheDocument();
+  expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Answer"]);
+  expect(screen.getByText("with frontend-design")).toBeInTheDocument();
+  expect(screen.getByText("Just use")).toBeInTheDocument();
+  expect(screen.queryByText("Which is better?")).not.toBeInTheDocument();
+  expect(screen.getByPlaceholderText("Ask a follow-up…")).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+  expect(screen.getByText(/You can keep asking/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "index.html" }));
+  expect(screen.getByRole("complementary", { name: "File index.html" })).toHaveTextContent(/^Answer(?! A)/);
+});
+
+test("a blind test says so in its head", async () => {
+  vi.mocked(api.getChat).mockResolvedValue(chat());
+  renderPage();
+  expect(await screen.findByText("Blind test")).toBeInTheDocument();
+  expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
+    "Answer A",
+    "Answer B",
+  ]);
+});
+
+test("a use chat that failed runs again as a use chat, and says what went wrong", async () => {
+  vi.mocked(api.getChat).mockResolvedValue(
+    used({ status: "void", can_follow_up: false, failure_side: "a", failure_reason: "timeout" }),
+  );
+  vi.mocked(api.createChat).mockResolvedValue({ id: "b3" });
+  renderPage();
+  expect(await screen.findByText("The answer didn't finish (timeout).")).toBeInTheDocument();
+  expect(screen.queryByText(/doesn't count/)).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Run it again" }));
+  await waitFor(() =>
+    expect(api.createChat).toHaveBeenCalledWith(
+      expect.objectContaining({ mode: "use", task: "Build a landing page" }),
+    ),
+  );
 });
 
 test("a 409 on vote refetches the chat", async () => {

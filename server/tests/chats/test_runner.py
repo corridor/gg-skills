@@ -245,6 +245,48 @@ async def test_happy_path_ready(maker, seed, tmp_path):
     assert box_a.closed and box_b.closed
 
 
+async def test_use_mode_runs_one_side_with_the_skill(maker, seed, tmp_path):
+    chat_id = await seed(skill_side="a", mode="use")
+    page = b"<h1>hi</h1>"
+    provider = FakeProvider([Script(side_lines("sess-a", skill=True), files={"index.html": page})])
+    deps = deps_for(maker, provider, tmp_path)
+
+    await run_first_turn(chat_id, deps)
+
+    chat, events, tokens = await load(maker, chat_id)
+    assert chat.status == "ready"
+    assert chat.result is None and chat.counted is False
+    assert chat.failure is None
+    assert chat.skill_loaded is True
+    assert chat.name_leaked is None  # nothing is masked, so nothing can leak
+    assert chat.sessions == {"a": "sess-a"}
+    assert {e.side for e in events} == {"a"}
+
+    # one sandbox, with the skill installed and the CLI told to use it
+    (box,) = provider.created
+    assert box.written == {f"/home/agent/.fake/skills/{SKILL}/{p}": c for p, c in SKILL_FILES.items()}
+    ((argv, env, _, _),) = box.exec_calls
+    assert argv == FakeHarness().first_turn_argv(TASK, SKILL, "fake-1")
+    assert [t.side for t in tokens] == ["a"] and tokens[0].revoked is True
+    assert tokens[0].token_hash == hash_token(env["FAKE_API_KEY"])
+    assert await deps.files.get(f"{chat_id}/a/index.html") == page
+    assert box.closed
+
+
+async def test_use_mode_failure_voids_with_the_reason(maker, seed, tmp_path):
+    chat_id = await seed(skill_side="a", mode="use")
+    timed_out = Script([ev("init", session_id="sess-a", version="9.9.9")], raises=SandboxTimeout("timed out"))
+    provider = FakeProvider([timed_out])
+
+    await run_first_turn(chat_id, deps_for(maker, provider, tmp_path))
+
+    chat, _, _ = await load(maker, chat_id)
+    assert chat.status == "void"
+    assert chat.result is None and chat.counted is False
+    assert chat.failure == {"side": "a", "reason": "timeout"}
+    assert len(provider.created) == 1 and provider.created[0].closed
+
+
 async def test_events_are_inserted_under_the_chat_row_lock(maker, seed, tmp_path, engine):
     """Both sides write events at once. Each transaction must lock the chat row before its INSERT draws ids,
     so a chat's event ids become visible in id order and the API's stream cursor (Last-Event-ID) never

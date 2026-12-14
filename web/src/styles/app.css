@@ -273,9 +273,6 @@ a:hover {
 .composer textarea::placeholder {
   color: var(--text-low);
 }
-.signed-out textarea {
-  cursor: pointer;
-}
 .btn-github {
   display: inline-flex;
   align-items: center;
@@ -569,6 +566,58 @@ a:hover {
 .chat-head .source-link {
   padding: 2px 8px;
   font-size: 12px;
+}
+
+/* Step 2 of the start: the chosen skill sits above its prompt as a chip, only as wide as its name */
+.chosen-skill {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 40px);
+  height: 28px;
+  margin: 16px 20px 0;
+  padding: 0 3px 0 12px;
+  border: 1px solid var(--primary-lower);
+  border-radius: 999px;
+  background: var(--primary-lowest);
+  color: var(--primary-higher);
+  font-size: 13px;
+}
+.chosen-skill-name {
+  min-width: 0;
+  margin-right: 4px;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chosen-skill .source-link {
+  padding: 2px 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  opacity: 0.8;
+}
+.chosen-skill-change {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.chosen-skill-change:hover {
+  background: var(--primary-lower);
+}
+.chosen-skill ~ textarea {
+  padding-top: 10px;
 }
 
 /* ChatGPT billing */
@@ -907,6 +956,15 @@ a:hover {
 }
 .chat-skill {
   font-weight: 600;
+}
+.chat-mode {
+  margin-left: auto;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--surface-medium);
+  color: var(--text-medium);
+  font-size: 12px;
+  white-space: nowrap;
 }
 .chat-body {
   flex: 1 1 auto;

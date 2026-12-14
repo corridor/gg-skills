@@ -77,7 +77,8 @@ test("defaults to ChatGPT billing and can switch to Corridor", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Find skills" }));
   const [firstSkill] = await screen.findAllByRole("button", { name: /^Use / });
   await userEvent.click(firstSkill);
-  const start = await screen.findByRole("button", { name: "Start chat →" });
+  await userEvent.type(screen.getByLabelText("Prompt"), "Build X with it");
+  const start = screen.getByRole("button", { name: "Start →" });
   await userEvent.click(start);
   expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ billing: "chatgpt" }));
 

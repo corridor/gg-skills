@@ -139,6 +139,7 @@ class Chat(Base):
             "result_source IS NULL OR " + _in("result_source", ("vote", "auto")), name="chats_result_source_check"
         ),
         CheckConstraint(_in("billing", ("corridor", "chatgpt")), name="chats_billing_check"),
+        CheckConstraint(_in("mode", ("test", "use")), name="chats_mode_check"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -168,6 +169,8 @@ class Chat(Base):
     sandboxes_closed_at: Mapped[datetime | None]
     # who pays for the model calls: Corridor's API key, or the visitor's ChatGPT plan (Codex only)
     billing: Mapped[str] = mapped_column(String, default="corridor", server_default="corridor")
+    # test: a blind test, the skill on one of two sides and a vote; use: one side with the skill, no vote
+    mode: Mapped[str] = mapped_column(String, default="test", server_default="test")
     created_at: Mapped[datetime] = _created_at()
 
 

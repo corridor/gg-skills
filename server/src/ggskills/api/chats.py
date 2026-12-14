@@ -26,7 +26,15 @@ from ggskills.api.auth import Sessionmaker, current_user, error_response
 from ggskills.billing import over_budget, unlimited
 from ggskills.catalog.github import source_url
 from ggskills.chats.files import FileStore
-from ggskills.chats.rules import Side, is_counted, mask_skill, result_from_vote, skill_name_pattern, visible_events
+from ggskills.chats.rules import (
+    Mode,
+    Side,
+    is_counted,
+    mask_skill,
+    result_from_vote,
+    skill_name_pattern,
+    visible_events,
+)
 from ggskills.config import Settings
 from ggskills.db.models import (
     Chat,
@@ -74,6 +82,7 @@ class NewChat(BaseModel):
     model: str
     task: str
     billing: str = "corridor"
+    mode: Mode = "test"
 
 
 class VoteBody(BaseModel):
@@ -114,8 +123,15 @@ def preview_key_valid(secret: str, chat_id: uuid.UUID, side: str, key: str, now:
     return hmac.compare_digest(sig, _preview_sig(secret, chat_id, side, int(expires_raw)))
 
 
+def shows_all(chat: Chat) -> bool:
+    """Whether every event is shown unmasked: after a blind test's reveal, and always in a chat that just uses the
+    skill, which has nothing to keep blind. Who may read the chat is a separate rule (`readable`)."""
+    return chat.mode == "use" or chat.status in REVEALED
+
+
 def readable(chat: Chat, user_id: uuid.UUID | None) -> bool:
-    """The owner can always read a chat; anyone can once it is revealed, unless an admin hid it."""
+    """The owner can always read a chat; anyone can once it is revealed, unless an admin hid it. A chat that just
+    uses the skill is never revealed, so it stays its owner's."""
     return chat.user_id == user_id or (chat.status in REVEALED and not chat.hidden)
 
 
@@ -176,6 +192,7 @@ def router(
         version = await session.get_one(SkillVersion, chat.skill_version_id)
         skill = await session.get_one(Skill, version.skill_id)
         revealed = chat.status in REVEALED
+        blind = chat.mode == "test"
         now = datetime.now(UTC)
         rows = (
             await session.scalars(select(ChatEvent).where(ChatEvent.chat_id == chat.id).order_by(ChatEvent.id))
@@ -201,13 +218,14 @@ def router(
             "harness_label": harness.label if harness is not None else chat.harness,
             "model": chat.model,
             "billing": chat.billing,
+            "mode": chat.mode,
             "task": chat.task,
             "turn": chat.turn,
             "max_turns": settings.max_turns,
             "is_owner": is_owner,
-            "can_vote": is_owner and chat.status == "ready" and chat.vote is None,
+            "can_vote": is_owner and blind and chat.status == "ready" and chat.vote is None,
             "can_follow_up": is_owner and _open_for_follow_up(chat, settings) is None,
-            "events": numbered(rows, revealed=revealed, skill_name=skill.name),
+            "events": numbered(rows, revealed=shows_all(chat), skill_name=skill.name),
             "files": {side: [f.path for f in made if f.side == side] for side in SIDES},
             "preview": {
                 side: f"/api/preview/{chat.id}/{side}/{preview_key(settings.secret_key, chat.id, side, now)}"
@@ -222,7 +240,7 @@ def router(
                     "skill_loaded": chat.skill_loaded,
                     "outcome": outcome_sentence(chat.result, skill.name),
                 }
-                if revealed
+                if revealed and blind
                 else None
             ),
         }
@@ -327,7 +345,9 @@ def router(
                 model_id=model_id,
                 task=body.task,
                 billing=body.billing,
-                skill_side=secrets.choice(["a", "b"]),
+                mode=body.mode,
+                # a blind test draws the skill's side; a chat that just uses the skill runs side a alone
+                skill_side=secrets.choice(["a", "b"]) if body.mode == "test" else "a",
                 status="queued",
             )
             session.add(chat)
@@ -360,7 +380,7 @@ def router(
                 return _not_found()
             if chat.user_id != user.id:
                 return error_response(403, "not_owner")
-            if chat.status != "ready" or chat.vote is not None:
+            if chat.mode != "test" or chat.status != "ready" or chat.vote is not None:
                 return error_response(409, "not_votable")
             version = await session.get_one(SkillVersion, chat.skill_version_id)
             skill = await session.get_one(Skill, version.skill_id)
@@ -416,7 +436,7 @@ def router(
 
     @r.post("/api/chats/{chat_id}/messages")
     async def follow_up(request: Request, chat_id: str, body: FollowUpBody) -> Response:
-        """Sends the same follow-up message to both sides; the worker runs it like a chat."""
+        """Sends the same follow-up message to the chat's sides; the worker runs it like a chat."""
         parsed = _parse_id(chat_id)
         async with sessionmaker() as session:
             user = await current_user(request, session)
@@ -479,7 +499,7 @@ def router(
                 if chat is None or not readable(chat, user_id):
                     return
                 if revealed is None:
-                    revealed = chat.status in REVEALED
+                    revealed = shows_all(chat)
                     if not revealed:
                         version = await session.get_one(SkillVersion, chat.skill_version_id)
                         skill = await session.get_one(Skill, version.skill_id)

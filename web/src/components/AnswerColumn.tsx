@@ -61,7 +61,7 @@ function AnswerText({
 }
 
 type Props = {
-  label: "Answer A" | "Answer B";
+  label: "Answer" | "Answer A" | "Answer B";
   events: ChatEvent[];
   files: string[];
   tag: string | null;

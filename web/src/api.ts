@@ -1,3 +1,5 @@
+import { markSigningIn } from "./draft";
+
 export type Me = {
   login: string;
   is_admin: boolean;
@@ -9,6 +11,8 @@ export type Me = {
 export type Harness = { id: string; label: string; models: string[] };
 export type Options = { harnesses: Harness[]; siwc_enabled: boolean };
 export type Billing = "corridor" | "chatgpt";
+/** test: a blind test, two agents and a vote; use: one agent with the skill, no vote, private to its owner. */
+export type Mode = "test" | "use";
 
 export type Skill = {
   id: string;
@@ -45,6 +49,7 @@ export type Chat = {
   harness_label: string;
   model: string;
   billing: Billing;
+  mode: Mode;
   task: string;
   turn: number;
   max_turns: number;
@@ -82,7 +87,14 @@ export type ProvisionalEntry = {
 };
 export type Leaderboard = { ranked: RankedEntry[]; provisional: ProvisionalEntry[] };
 
-export type NewChat = { skill_id: string; harness: string; model: string; task: string; billing?: Billing };
+export type NewChat = {
+  skill_id: string;
+  harness: string;
+  model: string;
+  task: string;
+  billing?: Billing;
+  mode?: Mode;
+};
 
 export class ApiError extends Error {
   readonly status: number;
@@ -212,8 +224,11 @@ export const GITHUB_LOGIN_URL = "/auth/github/login";
 export const CHATGPT_LOGIN_URL = "/auth/chatgpt/login";
 export const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
 
-/** Sends the browser to GitHub sign-in. */
-export const signIn = () => window.location.assign(GITHUB_LOGIN_URL);
+/** Sends the browser to GitHub sign-in; the start page restores what was typed in it when the browser is back. */
+export function signIn() {
+  markSigningIn();
+  window.location.assign(GITHUB_LOGIN_URL);
+}
 
 function parse<T>(ev: Event): T | null {
   try {

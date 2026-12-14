@@ -3,7 +3,8 @@ import { useLocation, useNavigate, useOutletContext, useSearchParams } from "rea
 import type { ShellContext } from "../App";
 import { ApiError, createChat, getOptions, giveConsent, type Options, type Skill, signIn } from "../api";
 import { type ChatRequest, Composer } from "../components/Composer";
-import { ConsentDialog, PUBLIC_NOTICE } from "../components/ConsentDialog";
+import { ConsentDialog } from "../components/ConsentDialog";
+import { forgetDraft } from "../draft";
 
 export function errorMessage(e: unknown): string {
   if (e instanceof ApiError) {
@@ -23,7 +24,6 @@ export function StartPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const chatgptUnavailable = params.get("chatgpt") === "unavailable";
-  // A skill picked in the Library arrives with the navigation.
   // A skill picked in the Library, or a task typed at the bottom of a finished chat, arrives with the navigation.
   const arrived = useLocation().state as { skill?: Skill; task?: string } | null;
   const fromLibrary = arrived?.skill;
@@ -59,8 +59,11 @@ export function StartPage() {
           harness: v.harness,
           model: v.model,
           task: v.task,
+          mode: v.mode,
           ...(v.billing && { billing: v.billing }),
         });
+        // the chat has started: what was typed for it must not come back after a later sign-in
+        forgetDraft();
         refreshChats();
         navigate(`/c/${id}`);
       } catch (e) {
@@ -125,6 +128,7 @@ export function StartPage() {
           busy={busy}
           chatgptConnected={me?.chatgpt_connected}
           signedOut={meReady && !me}
+          signedIn={!!me}
         />
       ) : (
         <p className="muted" role={loadFailed ? "alert" : "status"}>
@@ -136,7 +140,6 @@ export function StartPage() {
           {error || "Couldn’t connect to ChatGPT. Try signing in again."}
         </p>
       )}
-      <p className="fine centered">{PUBLIC_NOTICE}</p>
       {pending && <ConsentDialog busy={busy} onAgree={agree} onCancel={() => setPending(null)} />}
     </div>
   );

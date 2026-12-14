@@ -724,3 +724,59 @@ async def test_stop_ends_a_running_chat_without_counting_it(make_api, db_session
         assert await db_session.get(ChatClosure, chat.id) is not None
         # a finished chat can't be stopped
         assert (await owner.post(f"/api/chats/{chat.id}/stop")).json()["error"] == "not_running"
+
+
+async def test_create_a_chat_that_just_uses_the_skill(make_api, db_session, monkeypatch):
+    skill, _ = await make_skill(db_session)
+    monkeypatch.setattr(chats_api.secrets, "choice", lambda options: options[-1])
+    api = make_api()
+    async with api.signed_in("uma") as c:
+        used = await c.post("/api/chats", json=chat_body(skill.id, mode="use"))
+        tested = await c.post("/api/chats", json=chat_body(skill.id, mode="test"))
+        plain = await c.post("/api/chats", json=chat_body(skill.id))
+        assert (await c.post("/api/chats", json=chat_body(skill.id, mode="maybe"))).status_code == 400
+        got = (await c.get(f"/api/chats/{used.json()['id']}")).json()
+    assert (used.status_code, tested.status_code, plain.status_code) == (201, 201, 201)
+
+    chats = {
+        name: await db_session.get(Chat, uuid.UUID(r.json()["id"]))
+        for name, r in (("used", used), ("tested", tested), ("plain", plain))
+    }
+    # the one agent of a chat that uses the skill is side a, whatever the draw would have said
+    assert (chats["used"].mode, chats["used"].skill_side) == ("use", "a")
+    assert (chats["tested"].mode, chats["tested"].skill_side) == ("test", "b")
+    assert chats["plain"].mode == "test"
+    assert (got["mode"], got["can_vote"], got["reveal"]) == ("use", False, None)
+
+
+async def test_a_use_chat_shows_everything_to_its_owner_and_nothing_to_others(make_api, db_session):
+    api = make_api()
+    async with api.signed_in("vera") as owner, api.signed_in("walt") as other, api.client() as anon:
+        user = await user_by_login(db_session, "vera")
+        _, version = await make_skill(db_session, name="frontend-design")
+        chat = await make_chat(db_session, user=user, version=version, status="ready", skill_side="a", mode="use")
+        rows = [
+            await add_event(db_session, chat.id, "a", "init", {"session_id": "sa"}),
+            await add_event(db_session, chat.id, "a", "skill_loaded", {"skill": "frontend-design"}, hidden=True),
+            await add_event(db_session, chat.id, "a", "text", {"text": "Using frontend-design now."}),
+        ]
+        body = (await owner.get(f"/api/chats/{chat.id}")).json()
+        vote = await owner.post(f"/api/chats/{chat.id}/vote", json={"choice": "a"})
+        assert (await other.get(f"/api/chats/{chat.id}")).status_code == 404
+        assert (await anon.get(f"/api/chats/{chat.id}")).status_code == 404
+
+        chat.status = "void"
+        chat.failure = {"side": "a", "reason": "timeout"}
+        await db_session.flush()
+        async with asyncio.timeout(10):
+            streamed = await owner.get(f"/api/chats/{chat.id}/stream")
+            assert (await other.get(f"/api/chats/{chat.id}/stream")).status_code == 404
+
+    # nothing is hidden or masked: the skill isn't a secret when you chose to use it
+    assert body["events"] == shown(rows[1:])
+    assert body["mode"] == "use"
+    assert (body["can_vote"], body["can_follow_up"], body["reveal"]) == (False, True, None)
+    assert vote.status_code == 409
+    assert [json.loads(m["data"]) for m in parse_sse(streamed.text) if m["event"] == "chat"] == shown(rows[1:])
+    await db_session.refresh(chat)
+    assert (chat.vote, chat.counted) == (None, False)

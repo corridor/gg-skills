@@ -95,6 +95,31 @@ async def test_followup_appends_turn_two_events(maker, seed, tmp_path):
     assert [box.closed for box in provider.created] == [False, False]
 
 
+async def test_use_mode_keeps_one_sandbox_and_follows_up_on_it(maker, seed, tmp_path):
+    chat_id = await seed(skill_side="a", mode="use")
+    provider = FakeProvider([Script(side_lines("sess-a", skill=True))])
+    deps = deps_for(maker, provider, tmp_path)
+    deps.registry = SandboxRegistry(maker)
+    await run_first_turn(chat_id, deps)
+    (box,) = provider.created
+    assert deps.registry.get(chat_id) == (box,)
+    assert not box.closed
+
+    box.script = Script(turn_two_lines())
+    await accept_followup(maker, chat_id)
+    await run_followup(chat_id, MESSAGE, deps)
+
+    chat, events, tokens = await load(maker, chat_id)
+    assert chat.status == "ready"
+    assert {e.side for e in events if e.turn == 2} == {"a"}
+    assert box.exec_calls[1][0] == ["fake-cli", "--resume", "sess-a", "--model", "fake-1", "--", MESSAGE]
+    assert {t.side for t in tokens} == {"a"}
+    assert deps.registry.get(chat_id) == (box,)
+
+    await deps.registry.close(chat_id)
+    assert box.closed
+
+
 async def test_followup_issues_fresh_tokens_per_side_and_revokes_them(maker, seed, tmp_path):
     chat_id, provider, deps = await first_turn(maker, seed, tmp_path)
     box_a, box_b = provider.created

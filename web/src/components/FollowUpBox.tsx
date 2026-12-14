@@ -3,8 +3,8 @@ import { ApiError, sendFollowUp, signIn } from "../api";
 import { errorMessage } from "../pages/StartPage";
 
 /**
- * What the bar at the bottom of a chat does right now: send a follow-up to both answers, stop the answers being
- * written, or (once the chat can take no more follow-ups) start a new chat with what was typed.
+ * What the bar at the bottom of a chat does right now: send a follow-up to the answers, stop them being written,
+ * or (once the chat can take no more follow-ups) start a new chat with what was typed.
  */
 export type BarMode = "follow-up" | "running" | "new-chat";
 
@@ -20,6 +20,8 @@ type Props = {
   stopping?: boolean;
   /** Starts a new chat with this task. */
   onNewChat?: (task: string) => void;
+  /** The chat just uses the skill: one answer, no vote. */
+  single?: boolean;
 };
 
 function followUpError(e: unknown): string {
@@ -42,6 +44,19 @@ const NOTE: Record<BarMode, string> = {
   "new-chat": "This chat is over. What you type here starts a new one.",
 };
 
+// The same, for a chat with one answer and no vote.
+const SINGLE_PLACEHOLDER: Record<BarMode, string> = {
+  ...PLACEHOLDER,
+  "follow-up": "Ask a follow-up…",
+  running: "Ask a follow-up…",
+};
+
+const SINGLE_NOTE: Record<BarMode, string> = {
+  ...NOTE,
+  "follow-up": "You can keep asking: the agent picks up where it left off.",
+  running: "The answer is being written. Stopping ends this chat.",
+};
+
 export function FollowUpBox({
   chatId,
   mode,
@@ -50,6 +65,7 @@ export function FollowUpBox({
   onStop,
   stopping = false,
   onNewChat,
+  single = false,
 }: Props) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -84,12 +100,12 @@ export function FollowUpBox({
     <form className="followup" onSubmit={submit}>
       <div className="followup-box">
         <label htmlFor="followup" className="sr-only">
-          {mode === "new-chat" ? "Task for a new chat" : "Follow-up for both answers"}
+          {mode === "new-chat" ? "Task for a new chat" : single ? "Follow-up" : "Follow-up for both answers"}
         </label>
         <textarea
           id="followup"
           rows={1}
-          placeholder={PLACEHOLDER[mode]}
+          placeholder={(single ? SINGLE_PLACEHOLDER : PLACEHOLDER)[mode]}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -118,7 +134,7 @@ export function FollowUpBox({
           <button
             type="submit"
             className="followup-send"
-            aria-label={mode === "new-chat" ? "Start a new chat" : "Send to both"}
+            aria-label={mode === "new-chat" ? "Start a new chat" : single ? "Send" : "Send to both"}
             disabled={!canSend}
           >
             <svg
@@ -143,7 +159,7 @@ export function FollowUpBox({
           {error}
         </p>
       )}
-      <p className="fine centered">{NOTE[mode]}</p>
+      <p className="fine centered">{(single ? SINGLE_NOTE : NOTE)[mode]}</p>
     </form>
   );
 }

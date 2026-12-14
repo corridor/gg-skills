@@ -5,10 +5,12 @@ from ggskills.chats.rules import (
     Outcome,
     SideOutcome,
     classify_outcome,
+    classify_single,
     is_counted,
     mask_skill,
     name_leaked,
     result_from_vote,
+    sides_for,
     skill_name_pattern,
     visible_events,
 )
@@ -55,6 +57,18 @@ def test_classify_outcome_table():
     assert classify_outcome("agent_failed", "ok", "b") == Outcome("auto", "skill")
     assert classify_outcome("ok", "ok", "b") == Outcome("ready", None)
     assert classify_outcome("infra_failed", "ok", "b") == Outcome("void", None)
+
+
+def test_classify_single_side():
+    # a chat that just uses the skill has one side: it finishes and waits for follow-ups, or it fails and is void
+    assert classify_single("ok") == Outcome("ready", None)
+    assert classify_single("agent_failed") == Outcome("void", None)
+    assert classify_single("infra_failed") == Outcome("void", None)
+
+
+def test_sides_for_mode():
+    assert sides_for("test") == ("a", "b")
+    assert sides_for("use") == ("a",)
 
 
 def test_is_counted():

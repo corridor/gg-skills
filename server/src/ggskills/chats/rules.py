@@ -9,6 +9,7 @@ from typing import Any, Literal
 from ggskills.db.models import ChatEvent
 
 Side = Literal["a", "b"]
+Mode = Literal["test", "use"]
 Vote = Literal["a", "b", "tie", "bad"]
 Result = Literal["skill", "baseline", "tie", "bad"]
 SideOutcome = Literal["ok", "agent_failed", "infra_failed"]
@@ -26,6 +27,16 @@ def result_from_vote(vote: Vote, skill_side: Side) -> Result:
 class Outcome:
     status: Literal["ready", "void", "auto"]
     result: Result | None
+
+
+def sides_for(mode: str) -> tuple[Side, ...]:
+    """The sides a chat runs: a blind test has two, one of them with the skill; using the skill has one."""
+    return ("a",) if mode == "use" else ("a", "b")
+
+
+def classify_single(outcome: SideOutcome) -> Outcome:
+    """A chat with one side has nothing to compare: it finished and waits for follow-ups, or it is void."""
+    return Outcome("ready", None) if outcome == "ok" else Outcome("void", None)
 
 
 def classify_outcome(a: SideOutcome, b: SideOutcome, skill_side: Side) -> Outcome:

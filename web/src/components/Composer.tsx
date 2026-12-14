@@ -1,13 +1,15 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   type Billing,
+  type Mode,
   type Options,
   recommendSkills,
   type Skill,
   type SuggestedSkill,
   signIn,
 } from "../api";
+import { type Draft, forgetReturn, keepDraft, returnedDraft } from "../draft";
 import { ChatGPTConnect } from "./ChatGPTConnect";
 import { PillPicker } from "./PillPicker";
 import { starsLabel } from "./SkillLibrary";
@@ -19,6 +21,7 @@ export type ChatRequest = {
   harness: string;
   model: string;
   task: string;
+  mode: Mode;
   billing?: Billing;
 };
 
@@ -27,14 +30,19 @@ type Props = {
   onSubmit: (v: ChatRequest) => void;
   busy: boolean;
   chatgptConnected?: boolean;
-  /** A skill picked in the Library, ready to try. */
+  /** A skill picked in the Library, ready to try: the composer opens on its prompt. */
   initialSkill?: Skill;
-  /** A task typed into the bar at the bottom of a finished chat, to start a new chat with. */
+  /** A task typed into the bar at the bottom of a finished chat, to find skills for. */
   initialTask?: string;
   /** Asks the skill finder for the skills that fit a task; defaults to the API. */
   findSkills?: (task: string) => Promise<SuggestedSkill[]>;
-  /** No one is signed in: the box asks them to sign in with GitHub and nothing can be sent. */
+  /**
+   * No one is signed in. They can still type and choose; pressing Find skills or Start keeps all of it and sends
+   * them to sign in, and it is all back, exactly as it was, when they return.
+   */
   signedOut?: boolean;
+  /** Someone is signed in (known once the sign-in check has answered): a find pressed before sign-in carries on. */
+  signedIn?: boolean;
 };
 
 type Finding =
@@ -42,6 +50,12 @@ type Finding =
   | { state: "finding" }
   | { state: "done"; task: string; skills: SuggestedSkill[] }
   | { state: "failed"; message: string };
+
+// Picked from a pill like the harness and model; each one's explanation shows only in its menu.
+const MODES: { value: Mode; label: string; hint: string }[] = [
+  { value: "test", label: "Blind test", hint: "Two agents, you vote" },
+  { value: "use", label: "Just use", hint: "One agent, no vote" },
+];
 
 function findError(e: unknown): string {
   if (e instanceof ApiError && e.code === "finder_limit")
@@ -51,32 +65,29 @@ function findError(e: unknown): string {
   return "Couldn't find skills. Try again.";
 }
 
+/** Cmd/Ctrl+Enter sends the form the box is in. */
+function submitOnModEnter(e: KeyboardEvent<HTMLTextAreaElement>) {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit();
+}
+
 function SkillRow({
   skill,
   num,
   reason,
   score,
-  chosen,
   onPick,
 }: {
   skill: Skill;
-  num?: number;
+  num: number;
   reason: string;
   score?: number;
-  chosen: boolean;
   onPick: () => void;
 }) {
   return (
-    <li className={chosen ? "skill-row chosen" : "skill-row"}>
-      <button
-        type="button"
-        className="skill-pick"
-        aria-label={`Use ${skill.name}`}
-        aria-pressed={chosen}
-        onClick={onPick}
-      >
+    <li className="skill-row">
+      <button type="button" className="skill-pick" aria-label={`Use ${skill.name}`} onClick={onPick}>
         <span className="skill-num" aria-hidden="true">
-          {num ?? ""}
+          {num}
         </span>
         <span className="skill-main">
           <span className="skill-title">
@@ -89,7 +100,6 @@ function SkillRow({
         </span>
       </button>
       <span className="skill-side">
-        {chosen && <span className="skill-selected">Selected</span>}
         {score !== undefined && (
           <span className="skill-score" title="How well it fits this task, out of 10">
             {score.toFixed(1)}
@@ -102,6 +112,11 @@ function SkillRow({
   );
 }
 
+/**
+ * The start of a chat, in two steps. First the visitor describes what they need a skill for and picks one of the
+ * skills found for it; then they write the prompt to run with that skill and choose a blind test or just using it.
+ * Nothing is sent until they press Start.
+ */
 export function Composer({
   options,
   onSubmit,
@@ -111,13 +126,20 @@ export function Composer({
   initialTask = "",
   findSkills = recommendSkills,
   signedOut = false,
+  signedIn = false,
 }: Props) {
-  const [task, setTask] = useState(initialTask);
-  const [skill, setSkill] = useState<Skill | undefined>(initialSkill);
-  const [harnessId, setHarnessId] = useState<string>();
-  const [model, setModel] = useState<string>();
+  // Back from sign-in, the composer is as the visitor left it; a skill or task brought here just now wins.
+  const [back] = useState(() => (initialSkill || initialTask ? null : returnedDraft()));
+  const [task, setTask] = useState(back?.task ?? initialTask);
+  const [skill, setSkill] = useState<Skill | undefined>(back ? back.skill : initialSkill);
+  const [prompt, setPrompt] = useState(back?.prompt ?? "");
+  const [mode, setMode] = useState<Mode>(back?.mode ?? "test");
+  const [harnessId, setHarnessId] = useState<string | undefined>(back?.harness);
+  const [model, setModel] = useState<string | undefined>(back?.model);
   const [preferChatGPT, setPreferChatGPT] = useState(true);
   const [finding, setFinding] = useState<Finding>({ state: "idle" });
+  // a find pressed before sign-in, still to run; a ref, so it runs once even when effects run twice
+  const findOnceSignedIn = useRef(back?.resume === "find");
 
   const trimmed = task.trim();
   const harness = options.harnesses.find((h) => h.id === harnessId) ?? options.harnesses[0];
@@ -125,152 +147,219 @@ export function Composer({
   const showChatGPT = options.siwc_enabled && harness?.id === "codex" && chatgptConnected !== undefined;
   const usingPlan = !!chatgptConnected && preferChatGPT;
   const suggested = finding.state === "done" ? finding.skills : [];
-  const fromLibrary = skill && !suggested.some((s) => s.id === skill.id) ? skill : undefined;
   // Suggestions are for the task they were found for: once it changes, the button finds again.
-  const stale = finding.state === "done" && finding.task !== trimmed && !fromLibrary;
-  const ready = Boolean(skill && !stale);
+  const stale = finding.state === "done" && finding.task !== trimmed;
+  const choosing = finding.state === "done" && !stale && suggested.length > 0;
 
-  const find = async () => {
+  const draft: Draft = { task, skill, prompt, mode, harness: harnessId, model };
+  // Kept as it changes, so any trip to sign-in (a button here, an expired session) brings it all back.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `draft` is rebuilt from exactly these on every render
+  useEffect(() => keepDraft(draft), [task, skill, prompt, mode, harnessId, model]);
+  // The return from sign-in is handled once; a later visit to the start page begins empty.
+  useEffect(() => forgetReturn(), []);
+
+  const signInKeeping = (resume?: Draft["resume"]) => {
+    keepDraft({ ...draft, ...(resume && { resume }) });
+    signIn();
+  };
+
+  const runFind = async () => {
     if (!trimmed || finding.state === "finding") return;
+    if (signedOut) {
+      signInKeeping("find");
+      return;
+    }
     setFinding({ state: "finding" });
-    // The visitor picks from the new suggestions; only a skill brought from the Library stays chosen.
-    setSkill((before) => (before && before.id === initialSkill?.id ? before : undefined));
     try {
       const found = await findSkills(trimmed);
       setFinding({ state: "done", task: trimmed, skills: found });
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 401) {
-        signIn();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        signInKeeping("find");
         return;
       }
-      setFinding({ state: "failed", message: findError(e) });
+      setFinding({ state: "failed", message: findError(err) });
     }
   };
 
-  // One button: it finds skills for the task, then starts the chat with the one selected.
-  const submit = (e: FormEvent) => {
+  // They pressed Find skills before signing in; now that they are, carry on with it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once, when sign-in is confirmed
+  useEffect(() => {
+    if (!findOnceSignedIn.current || !signedIn) return;
+    findOnceSignedIn.current = false;
+    void runFind();
+  }, [signedIn]);
+
+  const find = (e: FormEvent) => {
     e.preventDefault();
-    if (!ready || !skill) {
-      void find();
+    void runFind();
+  };
+
+  const start = (e: FormEvent) => {
+    e.preventDefault();
+    const text = prompt.trim();
+    if (!skill || busy || !harness || !chosenModel || !text) return;
+    if (signedOut) {
+      signInKeeping();
       return;
     }
-    if (busy || !harness || !chosenModel || !trimmed) return;
     onSubmit({
       skillId: skill.id,
       harness: harness.id,
       model: chosenModel,
-      task: trimmed,
+      task: text,
+      mode,
       ...(showChatGPT && { billing: usingPlan ? "chatgpt" : "corridor" }),
     });
   };
 
-  // Suggestions are on screen for this task but none is chosen yet.
-  const choosing = !skill && finding.state === "done" && finding.task === trimmed && suggested.length > 0;
-  const goLabel = ready
-    ? "Start chat →"
-    : finding.state === "finding"
-      ? "Finding skills…"
-      : choosing
-        ? "Pick a skill"
-        : "Find skills";
-  const goDisabled =
-    signedOut ||
-    !trimmed ||
-    busy ||
-    choosing ||
-    finding.state === "finding" ||
-    (ready && (!harness || !chosenModel));
-  const showRows = finding.state !== "finding" && (suggested.length > 0 || fromLibrary);
+  // The bottom row's pills: the same in both steps, so the box keeps its look.
+  const pickers = (
+    <>
+      <PillPicker
+        title="Harness"
+        label={harness ? harness.label : "No harness"}
+        selected={harness?.id}
+        items={options.harnesses.map((h) => ({ value: h.id, label: h.label }))}
+        onPick={(id) => {
+          setHarnessId(id);
+          setModel(undefined);
+        }}
+      />
+      <PillPicker
+        title="Model"
+        label={chosenModel ?? "No model"}
+        selected={chosenModel}
+        items={(harness?.models ?? []).map((m) => ({ value: m, label: m }))}
+        onPick={setModel}
+      />
+    </>
+  );
+
+  const findLabel =
+    finding.state === "finding" ? "Finding skills…" : choosing ? "Pick a skill" : "Find skills";
+  const showRows = finding.state === "done" && suggested.length > 0;
+
+  // Keyed forms: each step's box mounts fresh (so the prompt box takes focus), while the ChatGPT pill after them
+  // stays put across steps.
+  const form = skill ? (
+    <form key="prompt" className="composer" onSubmit={start}>
+      {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would bring a legend and browser chrome */}
+      <div className="chosen-skill" role="group" aria-label="Chosen skill">
+        <span className="chosen-skill-name">{skill.name}</span>
+        <SourceLink href={skill.source_url} name={skill.name} />
+        <button
+          type="button"
+          className="chosen-skill-change"
+          aria-label="Change skill"
+          title="Change skill"
+          onClick={() => setSkill(undefined)}
+        >
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <path d="M6 6l12 12M18 6 6 18" />
+          </svg>
+        </button>
+      </div>
+      <label htmlFor="prompt" className="sr-only">
+        Prompt
+      </label>
+      <textarea
+        id="prompt"
+        rows={2}
+        placeholder={`What do you want to do with ${skill.name}?`}
+        // biome-ignore lint/a11y/noAutofocus: the box appears because a skill was just picked for it
+        autoFocus
+        value={prompt}
+        onChange={(e) => setPrompt(e.target.value)}
+        onKeyDown={submitOnModEnter}
+      />
+      <div className="composer-row">
+        <PillPicker
+          title="Mode"
+          label={MODES.find((m) => m.value === mode)?.label ?? "Blind test"}
+          selected={mode}
+          items={MODES}
+          onPick={(value) => setMode(value as Mode)}
+        />
+        {pickers}
+        <button type="submit" className="go" disabled={busy || !prompt.trim() || !harness || !chosenModel}>
+          Start →
+        </button>
+      </div>
+    </form>
+  ) : (
+    <form key="find" className="composer" onSubmit={find}>
+      <label htmlFor="task" className="sr-only">
+        Task
+      </label>
+      <textarea
+        id="task"
+        rows={2}
+        placeholder={
+          signedOut
+            ? "Sign in with GitHub to start finding the best skills for your task"
+            : "Describe the task you want an agent to do"
+        }
+        value={task}
+        onChange={(e) => setTask(e.target.value)}
+        onKeyDown={submitOnModEnter}
+      />
+      {finding.state === "finding" && (
+        <div className="skills-section" role="status">
+          <p className="skills-finding">
+            <PrismLoop text="Finding relevant skills…" />
+          </p>
+        </div>
+      )}
+      {finding.state === "failed" && (
+        <div className="skills-section">
+          <p className="error skills-note" role="alert">
+            {finding.message}
+          </p>
+        </div>
+      )}
+      {finding.state === "done" && suggested.length === 0 && (
+        <div className="skills-section">
+          <p className="muted skills-note">No skill fits this task yet. Try describing it another way.</p>
+        </div>
+      )}
+      {showRows && (
+        <div className={stale ? "skills-section stale" : "skills-section"}>
+          <ol className="skill-rows" aria-label="Suggested skills">
+            {suggested.map((s, i) => (
+              <SkillRow
+                key={s.id}
+                skill={s}
+                num={i + 1}
+                reason={s.reason || s.description || ""}
+                score={s.score}
+                onPick={() => setSkill(s)}
+              />
+            ))}
+          </ol>
+        </div>
+      )}
+      <div className="composer-row">
+        {pickers}
+        <button type="submit" className="go" disabled={!trimmed || choosing || finding.state === "finding"}>
+          {findLabel}
+        </button>
+      </div>
+    </form>
+  );
 
   return (
     <>
-      <form className={signedOut ? "composer signed-out" : "composer"} onSubmit={submit}>
-        <label htmlFor="task" className="sr-only">
-          Task
-        </label>
-        <textarea
-          id="task"
-          rows={2}
-          placeholder={
-            signedOut
-              ? "Sign in with GitHub to start finding the best skills for your task"
-              : "Describe the task you want an agent to do"
-          }
-          readOnly={signedOut}
-          onClick={signedOut ? signIn : undefined}
-          value={task}
-          onChange={(e) => setTask(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit();
-          }}
-        />
-        {finding.state === "finding" && (
-          <div className="skills-section" role="status">
-            <p className="skills-finding">
-              <PrismLoop text="Finding relevant skills…" />
-            </p>
-          </div>
-        )}
-        {finding.state === "failed" && (
-          <div className="skills-section">
-            <p className="error skills-note" role="alert">
-              {finding.message}
-            </p>
-          </div>
-        )}
-        {finding.state === "done" && suggested.length === 0 && !fromLibrary && (
-          <div className="skills-section">
-            <p className="muted skills-note">No skill fits this task yet. Try describing it another way.</p>
-          </div>
-        )}
-        {showRows && (
-          <div className={stale ? "skills-section stale" : "skills-section"}>
-            <ol className="skill-rows" aria-label="Suggested skills">
-              {suggested.map((s, i) => (
-                <SkillRow
-                  key={s.id}
-                  skill={s}
-                  num={i + 1}
-                  reason={s.reason || s.description || ""}
-                  score={s.score}
-                  chosen={skill?.id === s.id}
-                  onPick={() => setSkill(s)}
-                />
-              ))}
-              {fromLibrary && (
-                <SkillRow
-                  skill={fromLibrary}
-                  reason={fromLibrary.description ?? ""}
-                  chosen
-                  onPick={() => {}}
-                />
-              )}
-            </ol>
-          </div>
-        )}
-        <div className="composer-row">
-          <PillPicker
-            title="Harness"
-            label={harness ? harness.label : "No harness"}
-            selected={harness?.id}
-            items={options.harnesses.map((h) => ({ value: h.id, label: h.label }))}
-            onPick={(id) => {
-              setHarnessId(id);
-              setModel(undefined);
-            }}
-          />
-          <PillPicker
-            title="Model"
-            label={chosenModel ?? "No model"}
-            selected={chosenModel}
-            items={(harness?.models ?? []).map((m) => ({ value: m, label: m }))}
-            onPick={setModel}
-          />
-          <button type="submit" className="go" disabled={goDisabled}>
-            {goLabel}
-          </button>
-        </div>
-      </form>
+      {form}
       {showChatGPT && (
         <ChatGPTConnect
           connected={!!chatgptConnected}

@@ -215,6 +215,7 @@ export function ChatPage() {
         harness: chat.harness,
         model: chat.model,
         task: chat.task,
+        mode: chat.mode,
         ...(chat.billing === "chatgpt" && { billing: chat.billing }),
       });
       refreshChats();
@@ -272,11 +273,21 @@ export function ChatPage() {
   const chatgptDisconnected = chat.failure_reason === "chatgpt_disconnected";
   const stopped = chat.failure_reason === "stopped";
   const running = chat.status === "running";
+  // A chat that just uses the skill has one answer, side a, with the skill; there is nothing to vote on or reveal.
+  const single = chat.mode === "use";
+  // Why the answer stopped, when the agent itself failed rather than something on our side.
+  const agentFailed = ["timeout", "token_cap", "crashed"].includes(chat.failure_reason ?? "");
   const tagFor = (side: Side) =>
-    reveal ? (reveal.skill_side === side ? `with ${chat.skill.name}` : "no skill") : null;
+    single
+      ? `with ${chat.skill.name}`
+      : reveal
+        ? reveal.skill_side === side
+          ? `with ${chat.skill.name}`
+          : "no skill"
+        : null;
   const column = (side: Side) => (
     <AnswerColumn
-      label={side === "a" ? "Answer A" : "Answer B"}
+      label={single ? "Answer" : side === "a" ? "Answer A" : "Answer B"}
       events={sideEvents(chat.events, side)}
       files={chat.files[side]}
       openFile={canvas?.side === side ? canvas.path : null}
@@ -305,6 +316,7 @@ export function ChatPage() {
           {chat.harness_label} · {chat.model}
           {chat.billing === "chatgpt" && " · your ChatGPT plan"}
         </span>
+        <span className="chat-mode">{single ? "Just use" : "Blind test"}</span>
       </div>
       <div className="chat-body" ref={bodyRef}>
         <div className="task-bubble">{chat.task}</div>
@@ -316,7 +328,7 @@ export function ChatPage() {
         )}
         <div className="answers">
           {column("a")}
-          {column("b")}
+          {!single && column("b")}
         </div>
         {lost && !isFinal && (
           <p className="fine centered" role="status">
@@ -331,12 +343,16 @@ export function ChatPage() {
         {chat.status === "void" && !loadFailed && (
           <div className="verdict-block">
             {stopped ? (
-              <p className="verdict">You stopped this chat. It doesn't count.</p>
+              <p className="verdict">
+                {single ? "You stopped this chat." : "You stopped this chat. It doesn't count."}
+              </p>
             ) : planLimited ? (
               <>
                 <strong>Usage limit reached</strong>
                 <p className="verdict">
-                  Your ChatGPT plan's usage limit was reached. This chat doesn't count.
+                  {single
+                    ? "Your ChatGPT plan's usage limit was reached."
+                    : "Your ChatGPT plan's usage limit was reached. This chat doesn't count."}
                 </p>
                 <a className="btn-primary" href={CHATGPT_USAGE_URL}>
                   Manage usage
@@ -346,17 +362,29 @@ export function ChatPage() {
               <>
                 <strong>Daily limit reached</strong>
                 <p className="verdict">
-                  You've used today's chats. This one doesn't count. Your limit resets at midnight UTC.
+                  {single
+                    ? "You've used today's chats. Your limit resets at midnight UTC."
+                    : "You've used today's chats. This one doesn't count. Your limit resets at midnight UTC."}
                 </p>
               </>
             ) : chatgptDisconnected ? (
               <>
-                <p className="verdict">Your ChatGPT connection ended. This chat doesn't count.</p>
+                <p className="verdict">
+                  {single
+                    ? "Your ChatGPT connection ended."
+                    : "Your ChatGPT connection ended. This chat doesn't count."}
+                </p>
                 <ChatGPTSignIn />
               </>
             ) : (
               <>
-                <p className="verdict">Something went wrong on our side. This chat doesn't count.</p>
+                <p className="verdict">
+                  {!single
+                    ? "Something went wrong on our side. This chat doesn't count."
+                    : agentFailed
+                      ? `The answer didn't finish (${chat.failure_reason}).`
+                      : "Something went wrong on our side."}
+                </p>
                 <button type="button" className="btn-primary" onClick={runAgain} disabled={rerunning}>
                   Run it again
                 </button>
@@ -400,12 +428,14 @@ export function ChatPage() {
         onStop={() => void stop()}
         stopping={stopping}
         onNewChat={(task) => navigate("/", { state: { task } })}
+        single={single}
       />
       {consent && <ConsentDialog busy={rerunning} onAgree={agree} onCancel={() => setConsent(false)} />}
       {canvas && (
         <FileCanvas
           chatId={chat.id}
           side={canvas.side}
+          label={single ? "Answer" : undefined}
           path={canvas.path}
           files={chat.files[canvas.side]}
           previewBase={chat.preview?.[canvas.side]}

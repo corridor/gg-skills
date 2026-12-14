@@ -1,6 +1,7 @@
-"""Runs a chat's turns: the same CLI in two sandboxes, the skill installed on one side only.
+"""Runs a chat's turns. A blind test runs the same CLI in two sandboxes with the skill installed on one side only;
+a chat that just uses the skill runs one sandbox, side a, with the skill.
 
-After a first turn that ends `ready`, the sandboxes stay in a SandboxRegistry so follow-up messages can resume both
+After a first turn that ends `ready`, the sandboxes stay in a SandboxRegistry so follow-up messages can resume their
 sessions; the registry's reaper shuts idle or old ones down.
 """
 
@@ -17,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ggskills.catalog.store import load_files
 from ggskills.chats.files import FileStore, file_key
-from ggskills.chats.rules import Side, SideOutcome, classify_outcome, name_leaked
+from ggskills.chats.rules import Side, SideOutcome, classify_outcome, classify_single, name_leaked, sides_for
 from ggskills.chats.stream import SideStream
 from ggskills.config import Settings
 from ggskills.db.models import Chat, ChatEvent, ChatFile, Skill, SkillVersion
@@ -50,12 +51,13 @@ class SandboxRegistry:
 
     def __init__(self, sessionmaker: async_sessionmaker[AsyncSession]) -> None:
         self._sessionmaker = sessionmaker
-        self._boxes: dict[uuid.UUID, tuple[Sandbox, Sandbox]] = {}
+        self._boxes: dict[uuid.UUID, tuple[Sandbox, ...]] = {}
 
-    def put(self, chat_id: uuid.UUID, a: Sandbox, b: Sandbox) -> None:
-        self._boxes[chat_id] = (a, b)
+    def put(self, chat_id: uuid.UUID, *boxes: Sandbox) -> None:
+        """Keeps the chat's sandboxes, in side order: a then b, or a alone."""
+        self._boxes[chat_id] = boxes
 
-    def get(self, chat_id: uuid.UUID) -> tuple[Sandbox, Sandbox] | None:
+    def get(self, chat_id: uuid.UUID) -> tuple[Sandbox, ...] | None:
         return self._boxes.get(chat_id)
 
     def chat_ids(self) -> list[uuid.UUID]:
@@ -75,7 +77,7 @@ class SandboxRegistry:
         except Exception:
             log.exception("chat %s: recording the sandboxes as closed failed", chat_id)
         if boxes is not None:
-            await asyncio.gather(*(_close(chat_id, side, box) for side, box in zip(SIDES, boxes, strict=True)))
+            await asyncio.gather(*(_close(chat_id, side, box) for side, box in zip(SIDES, boxes, strict=False)))
 
     async def close_all(self) -> None:
         for chat_id in self.chat_ids():
@@ -128,6 +130,8 @@ class _Plan:
     skill_name: str
     skill_files: dict[str, bytes]
     started_at: datetime | None = None
+    # the sides this chat runs: both for a blind test, side a alone when it just uses the skill
+    sides: tuple[Side, ...] = SIDES
 
 
 def _time_left_s(plan: _Plan, settings: Settings) -> float:
@@ -173,10 +177,10 @@ async def run_first_turn(chat_id: uuid.UUID, deps: RunnerDeps) -> None:
 
 
 async def run_followup(chat_id: uuid.UUID, message: str, deps: RunnerDeps) -> None:
-    """Sends `message` to both sides by resuming their sessions; the API has already set the chat `running` and
-    advanced its turn. The same failure rules as the first turn apply."""
+    """Sends `message` to the chat's sides by resuming their sessions; the API has already set the chat `running`
+    and advanced its turn. The same failure rules as the first turn apply."""
     held = deps.registry.get(chat_id) if deps.registry is not None else None
-    sandboxes: dict[Side, Sandbox] = dict(zip(SIDES, held, strict=True)) if held is not None else {}
+    sandboxes: dict[Side, Sandbox] = dict(zip(SIDES, held, strict=False)) if held is not None else {}
     fields: dict[str, Any] | None = None
     try:
         fields = await _followup(chat_id, message, deps, sandboxes)
@@ -191,8 +195,8 @@ async def run_followup(chat_id: uuid.UUID, message: str, deps: RunnerDeps) -> No
 async def _first_turn(chat_id: uuid.UUID, deps: RunnerDeps, sandboxes: dict[Side, Sandbox]) -> dict[str, Any]:
     plan = await _load(chat_id, deps)
 
-    created = await asyncio.gather(deps.provider.create(), deps.provider.create(), return_exceptions=True)
-    for side, box in zip(SIDES, created, strict=True):
+    created = await asyncio.gather(*(deps.provider.create() for _ in plan.sides), return_exceptions=True)
+    for side, box in zip(plan.sides, created, strict=True):
         if not isinstance(box, BaseException):
             sandboxes[side] = box
     errors = [e for e in created if isinstance(e, BaseException)]
@@ -213,7 +217,9 @@ async def _first_turn(chat_id: uuid.UUID, deps: RunnerDeps, sandboxes: dict[Side
         return _void(plan.skill_side, "infra")
 
     # one token per side, each with its own cap, so one side's spending can't starve or blame the other
-    argvs = {side: plan.harness.first_turn_argv(plan.task, _skill_for(side, plan), plan.model_id) for side in SIDES}
+    argvs = {
+        side: plan.harness.first_turn_argv(plan.task, _skill_for(side, plan), plan.model_id) for side in plan.sides
+    }
     return await _play_turn(chat_id, deps, sandboxes, plan, argvs, FIRST_TURN, earlier=None)
 
 
@@ -229,7 +235,7 @@ async def _followup(
             "sessions": sessions,
             "harness_versions": dict(chat.harness_versions),
         }
-    if set(sandboxes) != set(SIDES) or not all(sessions.get(side) for side in SIDES):
+    if set(sandboxes) != set(plan.sides) or not all(sessions.get(side) for side in plan.sides):
         log.warning("chat %s: follow-up can't run, its sandboxes or sessions are gone", chat_id)
         # nothing ran, so nothing changes about the chat except that follow-ups are over; it stays votable
         return {"status": "ready", "sandboxes_closed_at": datetime.now(UTC)}
@@ -237,7 +243,7 @@ async def _followup(
         log.info("chat %s: follow-up arrived after the chat's time limit; follow-ups are over", chat_id)
         # nobody's fault, so like above the chat just stops taking follow-ups and stays votable
         return {"status": "ready", "sandboxes_closed_at": datetime.now(UTC)}
-    argvs = {side: plan.harness.resume_argv(sessions[side], message, plan.model_id) for side in SIDES}
+    argvs = {side: plan.harness.resume_argv(sessions[side], message, plan.model_id) for side in plan.sides}
     return await _play_turn(chat_id, deps, sandboxes, plan, argvs, turn, earlier=earlier)
 
 
@@ -255,25 +261,26 @@ async def _play_turn(
     *,
     earlier: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """Runs one turn on both sides and works out the chat's outcome; `earlier` carries what previous turns found."""
+    """Runs one turn on the chat's sides and works out its outcome; `earlier` carries what previous turns found."""
     settings = deps.settings
+    sides = plan.sides
     async with deps.sessionmaker() as session:
         # A side is judged on this turn's upstream errors, so a provider blip on an earlier turn doesn't explain a
         # crash now; the token cap is over the whole chat.
-        before = {side: await side_usage(session, chat_id, side) for side in SIDES}
+        before = {side: await side_usage(session, chat_id, side) for side in sides}
         # fresh tokens every turn, one per side with its own cap, so one side's spending can't starve or blame the other
         tokens = {
             side: await issue_token(
                 session, chat_id, side, ttl_s=settings.chat_max_s, token_cap=settings.per_side_token_cap
             )
-            for side in SIDES
+            for side in sides
         }
         await session.commit()
 
     async with asyncio.TaskGroup() as tg:
         tasks = {
             side: tg.create_task(_run_side(chat_id, side, sandboxes[side], plan, argvs[side], tokens[side], turn, deps))
-            for side in SIDES
+            for side in sides
         }
     runs = {side: task.result() for side, task in tasks.items()}
     async with deps.sessionmaker() as session:
@@ -281,12 +288,12 @@ async def _play_turn(
         await session.commit()
 
     async with asyncio.TaskGroup() as tg:
-        collecting = {side: tg.create_task(_collect_side(chat_id, side, sandboxes[side], deps)) for side in SIDES}
+        collecting = {side: tg.create_task(_collect_side(chat_id, side, sandboxes[side], deps)) for side in sides}
     collected = {side: task.result() for side, task in collecting.items()}
 
     # Usage is read only now: the gateway commits a request's usage when its stream ends, which can trail the CLI.
     async with deps.sessionmaker() as session:
-        after = {side: await side_usage(session, chat_id, side) for side in SIDES}
+        after = {side: await side_usage(session, chat_id, side) for side in sides}
         rows = (
             await session.scalars(select(ChatEvent).where(ChatEvent.chat_id == chat_id).order_by(ChatEvent.id))
         ).all()
@@ -299,22 +306,31 @@ async def _play_turn(
             plan_limited=after[side].plan_limited,
             budget_limited=after[side].budget_limited,
         )
-        for side in SIDES
+        for side in sides
     }
 
     outcomes: dict[Side, SideOutcome] = {}
-    for side in SIDES:
+    for side in sides:
         # the visitor can't fairly judge a side whose files were lost
         outcomes[side] = "infra_failed" if collected[side] is None else _side_outcome(runs[side], usages[side])
 
-    outcome = classify_outcome(outcomes["a"], outcomes["b"], plan.skill_side)
+    blind = len(sides) == 2
+    outcome = (
+        classify_outcome(outcomes["a"], outcomes["b"], plan.skill_side)
+        if blind
+        else classify_single(outcomes[plan.skill_side])
+    )
     skill_loaded = (
         runs[plan.skill_side].skill_loaded
         or after[plan.skill_side].skill_loaded
         or bool(earlier and earlier["skill_loaded"])
     )
-    leaked = name_leaked(rows, plan.skill_name) or any(
-        name_leaked((), plan.skill_name, files) for files in collected.values() if files is not None
+    # Only a blind test hides the skill's name; a chat that just uses the skill shows it.
+    leaked = (
+        name_leaked(rows, plan.skill_name)
+        or any(name_leaked((), plan.skill_name, files) for files in collected.values() if files is not None)
+        if blind
+        else None
     )
     sessions = dict(earlier["sessions"]) if earlier else {}
     sessions.update({side: run.session_id for side, run in runs.items() if run.session_id is not None})
@@ -329,7 +345,7 @@ async def _play_turn(
         "name_leaked": leaked,
         "sessions": sessions,
         "harness_versions": versions,
-        "failure": _failure(outcomes, runs, usages, settings.per_side_token_cap, plan.skill_side),
+        "failure": _failure(outcomes, runs, usages, settings.per_side_token_cap, plan.skill_side, sides),
     }
 
 
@@ -354,8 +370,9 @@ async def _load(chat_id: uuid.UUID, deps: RunnerDeps) -> _Plan:
         version = await session.get_one(SkillVersion, chat.skill_version_id)
         skill = await session.get_one(Skill, version.skill_id)
         files = await load_files(session, version.id)
-    if chat.skill_side not in SIDES:
-        raise ValueError(f"chat {chat_id} has skill_side {chat.skill_side!r}")
+    sides = sides_for(chat.mode)
+    if chat.skill_side not in sides:
+        raise ValueError(f"chat {chat_id} has skill_side {chat.skill_side!r} for its sides {sides}")
     return _Plan(
         harness=deps.harnesses[chat.harness],
         model_id=chat.model_id,
@@ -364,6 +381,7 @@ async def _load(chat_id: uuid.UUID, deps: RunnerDeps) -> _Plan:
         skill_name=skill.name,
         skill_files=files,
         started_at=chat.started_at,
+        sides=sides,
     )
 
 
@@ -467,10 +485,11 @@ def _failure(
     usages: Mapping[Side, Usage],
     token_cap: int,
     skill_side: Side,
+    sides: tuple[Side, ...] = SIDES,
 ) -> dict[str, str] | None:
     reasons = {
         side: _failure_reason(outcomes[side], runs[side], usages[side], token_cap)
-        for side in SIDES
+        for side in sides
         if outcomes[side] != "ok"
     }
     if not reasons:
@@ -531,7 +550,7 @@ async def _finish(
 
     The outcome is saved before closing so that a hung close can't leave the chat running. It is saved only while
     the chat is still `running`, so a chat changed meanwhile is never overwritten. The sandboxes are kept for
-    follow-ups only when the chat is now `ready`, a registry exists and both sandboxes are there.
+    follow-ups only when the chat is now `ready`, a registry exists and the turn had its sandboxes.
     """
     try:
         async with deps.sessionmaker() as session:
@@ -543,7 +562,7 @@ async def _finish(
     keep = (
         fields["status"] == "ready"
         and deps.registry is not None
-        and set(sandboxes) == set(SIDES)
+        and bool(sandboxes)
         and "sandboxes_closed_at" not in fields
     )
     now = datetime.now(UTC)
@@ -566,7 +585,7 @@ async def _finish(
         log.exception("chat %s: saving the outcome failed", chat_id)
 
     if keep and saved and deps.registry is not None:
-        deps.registry.put(chat_id, sandboxes["a"], sandboxes["b"])
+        deps.registry.put(chat_id, *(sandboxes[side] for side in SIDES if side in sandboxes))
         return
     if deps.registry is not None and deps.registry.get(chat_id) is not None:
         await deps.registry.close(chat_id)  # also records sandboxes_closed_at

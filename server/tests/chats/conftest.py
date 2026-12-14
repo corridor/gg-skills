@@ -26,7 +26,7 @@ async def seed(maker: async_sessionmaker[AsyncSession]):
     """Commits a chat (the runner uses its own sessions) and deletes everything it made afterwards."""
     made: list[tuple[uuid.UUID, uuid.UUID, uuid.UUID]] = []
 
-    async def _seed(*, skill_side: str) -> uuid.UUID:
+    async def _seed(*, skill_side: str, mode: str = "test") -> uuid.UUID:
         async with maker() as s:
             user = User(
                 github_id=uuid.uuid4().int % 10**12,
@@ -55,6 +55,7 @@ async def seed(maker: async_sessionmaker[AsyncSession]):
                 model_id="fake-1",
                 task=TASK,
                 skill_side=skill_side,
+                mode=mode,
                 status="running",
                 started_at=datetime.now(UTC),
             )

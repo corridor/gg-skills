@@ -11,6 +11,8 @@ const MAX_TEXT_CHARS = 400_000;
 type Props = {
   chatId: string;
   side: Side;
+  /** What the answer is called on the page; by default "Answer A" or "Answer B". */
+  label?: string;
   path: string;
   files: string[];
   /** Signed base URL for the side's files; without it, previews fall back to the cookie URL. */
@@ -89,7 +91,7 @@ export function withBase(html: string, fileUrl: string): string {
 }
 
 /** A side panel that previews a file an answer made: rendered, or as highlighted source. */
-export function FileCanvas({ chatId, side, path, files, previewBase, onSelect, onClose }: Props) {
+export function FileCanvas({ chatId, side, label, path, files, previewBase, onSelect, onClose }: Props) {
   const url = chatFileUrl(chatId, side, path);
   // The preview frame has no origin, so the browser sends it no cookie: its page, scripts and styles load
   // through the signed link, where relative paths resolve to the answer's other files.
@@ -173,7 +175,7 @@ export function FileCanvas({ chatId, side, path, files, previewBase, onSelect, o
     <aside className="canvas" aria-label={`File ${path}`}>
       <div className="canvas-head">
         <div className="canvas-title">
-          <span className="canvas-side">{side === "a" ? "Answer A" : "Answer B"}</span>
+          <span className="canvas-side">{label ?? (side === "a" ? "Answer A" : "Answer B")}</span>
           {files.length > 1 ? (
             <select aria-label="File" value={path} onChange={(e) => onSelect(e.target.value)}>
               {files.map((f) => (

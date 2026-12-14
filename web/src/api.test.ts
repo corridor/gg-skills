@@ -1,4 +1,5 @@
-import { ApiError, getMe, openChatStream } from "./api";
+import { ApiError, getMe, openChatStream, signIn } from "./api";
+import { keepDraft, returnedDraft } from "./draft";
 
 class FakeEventSource {
   static last: FakeEventSource;
@@ -60,4 +61,13 @@ test("a non-2xx response throws ApiError with status and body", async () => {
   expect(err).toBeInstanceOf(ApiError);
   expect(err.status).toBe(401);
   expect(err.code).toBe("login_required");
+});
+
+test("signing in marks the trip, so the start page brings the kept draft back", () => {
+  const draft = { task: "Make a pitch deck", prompt: "", mode: "test" as const };
+  keepDraft(draft);
+  const error = vi.spyOn(console, "error").mockImplementation(() => {}); // jsdom can't navigate
+  signIn();
+  error.mockRestore();
+  expect(returnedDraft()).toEqual(draft);
 });

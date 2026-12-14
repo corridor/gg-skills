@@ -1,8 +1,5 @@
 import { useEffect, useRef } from "react";
 
-export const PUBLIC_NOTICE =
-  "Your task and both answers are made public after you vote. Don't paste secrets.";
-
 type Props = { busy: boolean; onAgree: () => void; onCancel: () => void };
 
 export function ConsentDialog({ busy, onAgree, onCancel }: Props) {
@@ -21,7 +18,7 @@ export function ConsentDialog({ busy, onAgree, onCancel }: Props) {
     <div className="scrim">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="consent-title">
         <h2 id="consent-title">Before your first chat</h2>
-        <p>{PUBLIC_NOTICE}</p>
+        <p>Don't paste secrets into your task.</p>
         <div className="dialog-actions">
           <button type="button" className="btn-outlined" onClick={onCancel}>
             Cancel
