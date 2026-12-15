@@ -277,19 +277,19 @@ async def _play_turn(
         }
         await session.commit()
 
+    async def run_then_collect(side: Side) -> tuple[_SideRun, dict[str, bytes] | None]:
+        # A side's files are stored as soon as that side ends, so the visitor can open them while the other side
+        # is still working.
+        run = await _run_side(chat_id, side, sandboxes[side], plan, argvs[side], tokens[side], turn, deps)
+        return run, await _collect_side(chat_id, side, sandboxes[side], deps)
+
     async with asyncio.TaskGroup() as tg:
-        tasks = {
-            side: tg.create_task(_run_side(chat_id, side, sandboxes[side], plan, argvs[side], tokens[side], turn, deps))
-            for side in sides
-        }
-    runs = {side: task.result() for side, task in tasks.items()}
+        tasks = {side: tg.create_task(run_then_collect(side)) for side in sides}
+    runs = {side: task.result()[0] for side, task in tasks.items()}
+    collected = {side: task.result()[1] for side, task in tasks.items()}
     async with deps.sessionmaker() as session:
         await revoke_tokens(session, chat_id)
         await session.commit()
-
-    async with asyncio.TaskGroup() as tg:
-        collecting = {side: tg.create_task(_collect_side(chat_id, side, sandboxes[side], deps)) for side in sides}
-    collected = {side: task.result() for side, task in collecting.items()}
 
     # Usage is read only now: the gateway commits a request's usage when its stream ends, which can trail the CLI.
     async with deps.sessionmaker() as session:

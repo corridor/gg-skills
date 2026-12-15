@@ -285,13 +285,18 @@ describe("running on your own computer", () => {
     );
     const onSubmit = vi.fn();
     render(<Composer options={withLocal} onSubmit={onSubmit} busy={false} initialSkill={skills[0]} />);
-    await pickWhere("My computer");
+    await pickWhere("Local");
     expect(screen.getByText(/gg-login\.mjs \| node --input-type=module/)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Waiting for gg-login");
+    // the chosen harness picks which CLI's install commands show
+    expect(screen.getByText("npm install -g @anthropic-ai/claude-code")).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Prompt"), "Build X");
     expect(screen.getByRole("button", { name: "Start →" })).toBeDisabled();
 
     reachable = true;
-    expect(await screen.findByText(/gg-login connected/, {}, { timeout: 4000 })).toBeInTheDocument();
+    expect(
+      await screen.findByText("Connected · Claude Code 2.1.345", {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Start →" }));
     expect(onSubmit).toHaveBeenCalledWith({
       skillId: "s1",
@@ -310,10 +315,11 @@ describe("running on your own computer", () => {
       vi.fn(async () => new Response(JSON.stringify(health), { status: 200 })),
     );
     render(<Composer options={withLocal} onSubmit={() => {}} busy={false} initialSkill={skills[0]} />);
-    await pickWhere("My computer");
+    await pickWhere("Local");
     await userEvent.click(screen.getByTitle("Harness"));
     await userEvent.click(screen.getByRole("option", { name: /^Codex/ }));
-    expect(await screen.findByText(/can't find the Codex CLI/)).toBeInTheDocument();
+    expect(await screen.findByText("Codex not found")).toBeInTheDocument();
+    expect(screen.getByText("npm install -g @openai/codex")).toBeInTheDocument();
     await userEvent.type(screen.getByLabelText("Prompt"), "Build X");
     expect(screen.getByRole("button", { name: "Start →" })).toBeDisabled();
   });

@@ -11,8 +11,8 @@ export type BarMode = "follow-up" | "running" | "new-chat";
 type Props = {
   chatId: string;
   mode: BarMode;
-  /** Called after the follow-up is accepted; the page refetches the chat, which is now running. */
-  onSent: () => void;
+  /** Called with what was sent and its turn once the follow-up is accepted; the chat is now running. */
+  onSent: (text: string, turn: number) => void;
   /** Called when the chat changed under us (e.g. it was voted on); the page refetches it. */
   onConflict: () => void;
   /** Stops the chat while its answers are being written. */
@@ -84,9 +84,10 @@ export function FollowUpBox({
     setBusy(true);
     setError(null);
     try {
-      await sendFollowUp(chatId, text.trim());
+      const sent = text.trim();
+      const { turn } = await sendFollowUp(chatId, sent);
       setText("");
-      onSent();
+      onSent(sent, turn);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) signIn();
       else if (err instanceof ApiError && err.status === 409 && err.code !== "follow_up_closed") onConflict();

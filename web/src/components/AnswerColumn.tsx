@@ -64,6 +64,8 @@ type Props = {
   label: "Answer" | "Answer A" | "Answer B";
   events: ChatEvent[];
   files: string[];
+  /** Whether this column lists the answer's files; a chat with follow-ups lists them under its latest turn only. */
+  listFiles?: boolean;
   tag: string | null;
   failed: boolean;
   working?: boolean;
@@ -197,6 +199,7 @@ export function AnswerColumn({
   label,
   events,
   files,
+  listFiles = true,
   tag,
   failed,
   working = false,
@@ -270,8 +273,8 @@ export function AnswerColumn({
         </p>
       )}
       {failed && <p className="muted">This answer didn't finish.</p>}
-      {fileUrl && !working && <ImageStrip paths={unshown} url={fileUrl} onOpen={onOpenFile} />}
-      {files.length > 0 && (
+      {listFiles && fileUrl && !working && <ImageStrip paths={unshown} url={fileUrl} onOpen={onOpenFile} />}
+      {listFiles && files.length > 0 && (
         <div className="file-list">
           <span className="tool-label">{`${files.length} file${files.length === 1 ? "" : "s"}`}</span>
           <ul className="file-items">

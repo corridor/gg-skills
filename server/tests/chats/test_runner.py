@@ -391,6 +391,37 @@ async def test_files_collected(maker, seed, tmp_path):
     }
 
 
+async def test_a_sides_files_are_stored_while_the_other_side_still_works(maker, seed, tmp_path):
+    chat_id = await seed(skill_side="a")
+    seen_while_b_worked: list[str] = []
+
+    async def wait_for_side_a(env: Mapping[str, str]) -> None:
+        # side b keeps working until side a's files are listed, as a slower agent would
+        async with asyncio.timeout(5):
+            while True:
+                async with maker() as s:
+                    rows = (
+                        await s.scalars(select(ChatFile).where(ChatFile.chat_id == chat_id, ChatFile.side == "a"))
+                    ).all()
+                if rows:
+                    seen_while_b_worked.extend(r.path for r in rows)
+                    return
+                await asyncio.sleep(0.05)
+
+    provider = FakeProvider(
+        [
+            Script(side_lines("sess-a", skill=True), files={"deck.pptx": b"PK"}),
+            Script(side_lines("sess-b"), files={"deck.pdf": b"%PDF"}, on_exec=wait_for_side_a),
+        ]
+    )
+    deps = deps_for(maker, provider, tmp_path)
+
+    await run_first_turn(chat_id, deps)
+
+    assert seen_while_b_worked == ["deck.pptx"]
+    assert await deps.files.get(f"{chat_id}/b/deck.pdf") == b"%PDF"
+
+
 async def test_cli_failure_with_upstream_errors_is_infra(maker, seed, tmp_path):
     chat_id = await seed(skill_side="a")
     crashed = Script(

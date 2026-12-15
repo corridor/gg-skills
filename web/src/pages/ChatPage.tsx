@@ -38,8 +38,19 @@ const VOTE_LABELS: Record<Choice, string> = {
 
 const sideEvents = (events: ChatEvent[], side: Side) => events.filter((e) => e.side === side);
 const finished = (events: ChatEvent[]) => events.some((e) => e.kind === "done" || e.kind === "error");
-// a follow-up turn is still working even though the earlier turns finished
-const currentTurn = (b: Chat) => b.events.filter((e) => e.turn === b.turn);
+const turnEvents = (events: ChatEvent[], turn: number) => events.filter((e) => e.turn === turn);
+const sameFiles = (x: Chat["files"], y: Chat["files"]) =>
+  x.a.join("\n") === y.a.join("\n") && x.b.join("\n") === y.b.join("\n");
+
+/** What the visitor sent for each turn: the task first, then each follow-up. */
+function turnsOf(chat: Chat): { turn: number; text: string }[] {
+  const last = Math.max(1, chat.turn, ...chat.events.map((e) => e.turn));
+  const sent = new Map((chat.messages ?? []).map((m) => [m.turn, m.text]));
+  return Array.from({ length: last }, (_, i) => ({
+    turn: i + 1,
+    text: i === 0 ? chat.task : (sent.get(i + 1) ?? ""),
+  }));
+}
 
 /** How close to the bottom (px) still counts as "at the bottom", so a little scroll wobble doesn't stop following. */
 const FOLLOW_SLACK = 120;
@@ -195,6 +206,8 @@ export function ChatPage() {
         if (s.status === "ready" || FINAL.includes(s.status)) void refetch();
       },
       () => setLost(true),
+      // a side's files arrive as soon as that side ends, not when both have
+      (files) => setChat((b) => (b && !sameFiles(b.files, files) ? { ...b, files } : b)),
     );
     return close;
   }, [id, loaded, isFinal, refetch]);
@@ -319,19 +332,45 @@ export function ChatPage() {
           ? `with ${chat.skill.name}`
           : "no skill"
         : null;
-  const column = (side: Side) => (
-    <AnswerColumn
-      label={single ? "Answer" : side === "a" ? "Answer A" : "Answer B"}
-      events={sideEvents(chat.events, side)}
-      files={chat.files[side]}
-      openFile={canvas?.side === side ? canvas.path : null}
-      onOpenFile={(path) => setCanvas({ side, path })}
-      fileUrl={(path) => chatFileUrl(chat.id, side, path)}
-      tag={tagFor(side)}
-      failed={chat.status === "auto" && chat.failure_side === side}
-      working={running && !finished(sideEvents(currentTurn(chat), side))}
-    />
-  );
+  const turns = turnsOf(chat);
+  const lastTurn = turns[turns.length - 1].turn;
+  // With a file open, the chat beside it shows only the answer that file belongs to.
+  const shownSides: Side[] = single ? ["a"] : canvas ? [canvas.side] : ["a", "b"];
+  const column = (side: Side, turn: number) => {
+    const events = turnEvents(sideEvents(chat.events, side), turn);
+    const latest = turn === lastTurn;
+    return (
+      <AnswerColumn
+        key={`${turn}-${side}`}
+        label={single ? "Answer" : side === "a" ? "Answer A" : "Answer B"}
+        events={events}
+        files={chat.files[side]}
+        listFiles={latest}
+        openFile={canvas?.side === side ? canvas.path : null}
+        onOpenFile={(path) => setCanvas({ side, path })}
+        fileUrl={(path) => chatFileUrl(chat.id, side, path)}
+        tag={tagFor(side)}
+        failed={latest && chat.status === "auto" && chat.failure_side === side}
+        working={latest && running && !finished(events)}
+      />
+    );
+  };
+  // A follow-up shows at once, above answers that are about to be written, before the server confirms it.
+  const sent = (text: string, turn: number) => {
+    statusRef.current = "running";
+    setChat(
+      (b) =>
+        b && {
+          ...b,
+          status: "running",
+          turn: Math.max(b.turn, turn),
+          messages: [...(b.messages ?? []).filter((m) => m.turn !== turn), { turn, text }],
+          can_vote: false,
+          can_follow_up: false,
+        },
+    );
+    void refetch();
+  };
   // The bar at the bottom is always there: a follow-up while the chat takes one, a stop button while its owner
   // waits on the answers, otherwise the start of a new chat.
   const barMode: BarMode = chat.can_follow_up
@@ -354,7 +393,18 @@ export function ChatPage() {
         <span className="chat-mode">{single ? "Just use" : "Blind test"}</span>
       </div>
       <div className="chat-body" ref={bodyRef}>
-        <div className="task-bubble">{chat.task}</div>
+        {turns.map(({ turn, text }) => (
+          <section
+            key={turn}
+            className="chat-turn"
+            aria-label={turn === 1 ? "Task" : `Follow-up ${turn - 1}`}
+          >
+            {text && <div className="task-bubble">{text}</div>}
+            <div className={shownSides.length === 1 ? "answers one" : "answers"}>
+              {shownSides.map((side) => column(side, turn))}
+            </div>
+          </section>
+        ))}
         {chat.status === "queued" && (
           <p
             className="muted"
@@ -362,10 +412,6 @@ export function ChatPage() {
           >{`Waiting for a free sandbox · ${chat.queue_position} ahead of you`}</p>
         )}
         {waitingForBridge && <LocalSetup health={bridge} cli={localCli} cliLabel={chat.harness_label} />}
-        <div className="answers">
-          {column("a")}
-          {!single && column("b")}
-        </div>
         {lost && !isFinal && (
           <p className="fine centered" role="status">
             Connection lost. Reconnecting…
@@ -476,7 +522,7 @@ export function ChatPage() {
         key={barMode}
         chatId={id}
         mode={barMode}
-        onSent={() => void refetch()}
+        onSent={sent}
         onConflict={() => void refetch()}
         onStop={() => void stop()}
         stopping={stopping}

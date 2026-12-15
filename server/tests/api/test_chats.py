@@ -411,6 +411,44 @@ async def test_stream_follows_a_running_chat(committed):
     assert all(a != b for a, b in zip(statuses, statuses[1:], strict=False))
 
 
+async def test_stream_sends_a_sides_files_as_soon_as_they_are_stored(committed):
+    api = Api(committed.maker)
+    login = committed.login()
+    async with api.signed_in(login) as owner:
+        async with committed.maker() as s:
+            user = await user_by_login(s, login)
+            _, version = await committed.skill(s)
+            chat = await make_chat(s, user=user, version=version, status="running")
+            await s.commit()
+
+        async def run_chat() -> None:
+            await asyncio.sleep(0.4)
+            async with committed.maker() as s:
+                key = file_key(chat.id, "a", "deck.pptx")
+                s.add(ChatFile(chat_id=chat.id, side="a", path="deck.pptx", size=2, storage_key=key))
+                await s.commit()
+            await asyncio.sleep(0.6)
+            async with committed.maker() as s:
+                await s.execute(update(Chat).where(Chat.id == chat.id).values(status="ready"))
+                await s.commit()
+            await asyncio.sleep(0.6)
+            async with committed.maker() as s:
+                await s.execute(update(Chat).where(Chat.id == chat.id).values(status="void"))
+                await s.commit()
+
+        async with asyncio.timeout(10):
+            worker = asyncio.create_task(run_chat())
+            r = await owner.get(f"/api/chats/{chat.id}/stream")
+            await worker
+
+    messages = parse_sse(r.text)
+    files = [json.loads(m["data"]) for m in messages if m["event"] == "files"]
+    assert files == [{"a": [], "b": []}, {"a": ["deck.pptx"], "b": []}]
+    # the files came while the chat was still running
+    order = [m["event"] if m["event"] != "status" else json.loads(m["data"])["status"] for m in messages]
+    assert order.index("files", 1) < order.index("ready")
+
+
 async def test_file_preview_is_sandboxed(make_api, db_session):
     api = make_api()
     async with api.signed_in("olga") as c, api.client() as anon:
@@ -570,6 +608,20 @@ async def test_followup_rules(make_api, db_session):
         chat.turn, chat.vote, chat.status = 2, "a", "voted"
         await db_session.flush()
         assert (await owner.post(url, json={"text": "One more"})).status_code == 409
+
+
+async def test_chat_lists_the_follow_ups_sent(make_api, db_session):
+    api = make_api()
+    async with api.signed_in("ursa") as owner:
+        user = await user_by_login(db_session, "ursa")
+        _, version = await make_skill(db_session)
+        chat = await make_chat(db_session, user=user, version=version, status="ready")
+        assert (await owner.get(f"/api/chats/{chat.id}")).json()["messages"] == []
+        r = await owner.post(f"/api/chats/{chat.id}/messages", json={"text": "Make it a PDF instead"})
+        assert r.json() == {"turn": 2}
+        body = (await owner.get(f"/api/chats/{chat.id}")).json()
+    assert body["task"] == chat.task
+    assert body["messages"] == [{"turn": 2, "text": "Make it a PDF instead"}]
 
 
 async def test_followup_closed_once_sandboxes_are_gone(make_api, db_session):

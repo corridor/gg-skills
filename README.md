@@ -11,7 +11,7 @@ GG Skills finds out which agent skills actually help. A visitor picks a skill an
 - **A skill picker.** It has search, category filters, and a source link on every skill.
 - **A skill finder.** A visitor describes their task and an agent suggests the three skills that fit it best, each with a reason. The agent searches the catalog by meaning with a small local embedding model, so searching costs no tokens.
 - **A leaderboard.** It shows how often each skill's side wins, overall or per harness.
-- **Chats on your own computer.** With [gg-login](gg-login/README.md) running (`curl -fsSL https://ggskills.genguardx.ai/gg-login.mjs | node --input-type=module`), a visitor can pick **Runs on: My computer**. The chat then runs on the Claude Code or Codex CLI they're already signed in to, on their own subscription. Answers, files, and votes still land on GG Skills like any other chat.
+- **Chats on your own computer.** With [gg-login](gg-login/README.md) running (`curl -fsSL https://ggskills.genguardx.ai/gg-login.mjs | node --input-type=module`), a visitor can pick **Runs on: Local**. The chat then runs on the Claude Code or Codex CLI they're already signed in to, on their own subscription. Answers, files, and votes still land on GG Skills like any other chat.
 - **Usage limits.** Visitors get a daily budget, priced per model, and see it only as a 0–100% meter on the Settings page. Admins have no limit and see exact tokens and cost, their own and the whole site's.
 
 ## How it works
@@ -126,7 +126,7 @@ flowchart LR
     Bridge --> CLI[claude / codex, signed in by the visitor]
 ```
 
-1. The visitor starts gg-login and picks **Runs on: My computer** in the composer. The page checks `http://127.0.0.1:5180/health` until gg-login answers.
+1. The visitor starts gg-login and picks **Runs on: Local** in the composer. The page checks `http://127.0.0.1:5180/health` until gg-login answers.
 2. A local chat (`billing = "local"`) starts `running` straight away. No worker or sandbox is involved, and no daily chat cap, budget, or spend pause applies, because Corridor pays only for moderation.
 3. The chat page claims the turn (`POST /api/chats/{id}/local/claim`). The claim returns, for each side, the CLI, model, and prompt, and for the skill side, the skill's files. A turn can be claimed once. A second claim, after a reload mid-turn, ends the turn as `interrupted`.
 4. gg-login makes a fresh workspace per side. It installs the skill as a project skill (`.claude/skills/<name>` or `.agents/skills/<name>`) and runs the CLI with its own sandbox: Claude Code with `acceptEdits` and its Bash sandbox, Codex with `workspace-write`. Both run without the visitor's own settings or MCP servers and without web access. gg-login rewrites the workspace path to `/workspace` in every output line.

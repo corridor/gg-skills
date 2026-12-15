@@ -60,8 +60,8 @@ const MODES: { value: Mode; label: string; hint: string }[] = [
 ];
 
 const WHERE: { value: Where; label: string; hint: string }[] = [
-  { value: "server", label: "GG Skills", hint: "Runs in our sandboxes" },
-  { value: "local", label: "My computer", hint: "Your own Claude Code or Codex, with gg-login" },
+  { value: "server", label: "Cloud", hint: "Runs on GG Skills' servers" },
+  { value: "local", label: "Local", hint: "Runs on your computer, with your own Claude Code or Codex" },
 ];
 const WHERE_KEY = "ggskills.where";
 
@@ -245,7 +245,7 @@ export function Composer({
       {localHarnesses.length > 0 && (
         <PillPicker
           title="Runs on"
-          label={WHERE.find((w) => w.value === where)?.label ?? "GG Skills"}
+          label={WHERE.find((w) => w.value === where)?.label ?? "Cloud"}
           selected={where}
           items={WHERE}
           onPick={(value) => {

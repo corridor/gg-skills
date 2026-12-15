@@ -53,6 +53,8 @@ export type Chat = {
   billing: Billing;
   mode: Mode;
   task: string;
+  /** What the visitor sent after the task, one per later turn. Older servers send none. */
+  messages?: { turn: number; text: string }[];
   turn: number;
   max_turns: number;
   is_owner: boolean;
@@ -69,6 +71,7 @@ export type Chat = {
 };
 
 export type StreamStatus = { status: ChatStatus; queue_position: number };
+export type ChatFiles = { a: string[]; b: string[] };
 
 export type RankedEntry = {
   name: string;
@@ -246,11 +249,17 @@ export function openChatStream(
   onEvent: (e: ChatEvent) => void,
   onStatus: (s: StreamStatus) => void,
   onError?: () => void,
+  onFiles?: (files: ChatFiles) => void,
 ): () => void {
   const source = new EventSource(`/api/chats/${encodeURIComponent(id)}/stream`);
   source.addEventListener("chat", (ev) => {
     const e = parse<ChatEvent>(ev);
     if (e) onEvent(e);
+  });
+  // each side's files, sent when they change: a side's files are stored as soon as that side ends
+  source.addEventListener("files", (ev) => {
+    const files = parse<ChatFiles>(ev);
+    if (files && Array.isArray(files.a) && Array.isArray(files.b)) onFiles?.(files);
   });
   source.addEventListener("status", (ev) => {
     const status = parse<StreamStatus>(ev);

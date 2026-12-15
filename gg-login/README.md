@@ -17,7 +17,7 @@ Run [GG Skills](https://ggskills.genguardx.ai) chats on your own computer, using
    curl -fsSL https://ggskills.genguardx.ai/gg-login.mjs | node --input-type=module
    ```
 
-3. Open GG Skills, pick a skill, and set **Runs on** to **My computer**. If your browser asks to allow access to devices on your local network, allow it.
+3. Open GG Skills, pick a skill, and set **Runs on** to **Local**. If your browser asks to allow access to devices on your local network, allow it.
 
 ## How it works
 

@@ -221,6 +221,11 @@ def router(
         made = (
             await session.scalars(select(ChatFile).where(ChatFile.chat_id == chat.id).order_by(ChatFile.path))
         ).all()
+        followups = (
+            await session.scalars(
+                select(ChatFollowup).where(ChatFollowup.chat_id == chat.id).order_by(ChatFollowup.turn)
+            )
+        ).all()
         is_owner = user is not None and user.id == chat.user_id
         failure = chat.failure or {}
         failure_side = failure.get("side")
@@ -241,6 +246,8 @@ def router(
             "billing": chat.billing,
             "mode": chat.mode,
             "task": chat.task,
+            # what the visitor sent after the task, one per later turn, so the page can show each above its answers
+            "messages": [{"turn": f.turn, "text": f.text} for f in followups],
             "turn": chat.turn,
             "max_turns": settings.max_turns,
             "is_owner": is_owner,
@@ -564,6 +571,7 @@ def router(
         mask: re.Pattern[str] | None = None
         seen_row = 0  # internal cursor over ChatEvent.id; never sent
         position = 0
+        last_files: dict[str, list[str]] | None = None
         while True:
             async with sessionmaker() as session:
                 # Status before events: an event committed before a status change is then always sent with it.
@@ -587,6 +595,13 @@ def router(
                         .order_by(ChatEvent.id)
                     )
                 ).all()
+                # a side's files are stored when that side ends, which may be well before the other side does
+                made = (
+                    await session.execute(
+                        select(ChatFile.side, ChatFile.path).where(ChatFile.chat_id == chat_id).order_by(ChatFile.path)
+                    )
+                ).all()
+            files = {side: [path for s, path in made if s == side] for side in SIDES}
             for row in visible_events(rows, revealed=revealed):
                 position += 1
                 if position > resume_after:
@@ -594,6 +609,10 @@ def router(
                     yield ServerSentEvent(event="chat", id=str(position), data=data)
             if rows:
                 seen_row = rows[-1].id
+            if files != last_files:
+                # the first poll sends them too, which is harmless: they match what GET already gave
+                last_files = files
+                yield ServerSentEvent(event="files", data=json.dumps(files))
             if status != last_status:
                 last_status = status
                 yield ServerSentEvent(event="status", data=json.dumps(status))

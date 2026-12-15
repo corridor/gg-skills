@@ -5,11 +5,12 @@
  * Every view reads the file's bytes and renders them here: nothing from the file runs as script, and the only
  * frames are sandboxed with no permissions.
  */
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { type FileKind, fence, langOf, mediaTypeOf } from "./files";
 import { Markdown } from "./Markdown";
+import { PdfViewer } from "./PdfViewer";
+import { SlidesViewer } from "./SlidesViewer";
 
-const MAX_PDF_PAGES = 60;
 const MAX_ROWS = 1000;
 const MAX_COLS = 60;
 const MAX_ENTRIES = 2000;
@@ -68,7 +69,7 @@ export function FileView({ kind, path, url, view }: Props) {
   if (view === "code") return <TextView path={path} data={data} />;
   switch (kind) {
     case "pdf":
-      return <PdfView data={data} />;
+      return <PdfViewer data={data} />;
     case "video":
     case "audio":
       return <MediaView kind={kind} path={path} data={data} />;
@@ -79,7 +80,7 @@ export function FileView({ kind, path, url, view }: Props) {
     case "table":
       return <CsvView data={data} path={path} />;
     case "slides":
-      return <SlidesView data={data} />;
+      return <SlidesViewer data={data} />;
     case "notebook":
       return <NotebookView data={data} />;
     case "archive":
@@ -102,63 +103,6 @@ function TextView({ path, data, lang }: { path: string; data: ArrayBuffer; lang?
       <Markdown text={fence(text.slice(0, MAX_TEXT_CHARS), lang ?? langOf(path))} />
       {text.length > MAX_TEXT_CHARS && (
         <p className="muted">The file is too long to show in full. Open it to see the rest.</p>
-      )}
-    </div>
-  );
-}
-
-/* PDF: each page drawn to a canvas by pdf.js, scripts in the PDF never run. */
-function PdfView({ data }: { data: ArrayBuffer }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [status, setStatus] = useState<{ pages: number; error?: boolean }>({ pages: 0 });
-  useEffect(() => {
-    let cancelled = false;
-    let destroy: (() => void) | undefined;
-    const host = box.current;
-    (async () => {
-      const pdfjs = await import("pdfjs-dist");
-      const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
-      pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
-      const task = pdfjs.getDocument({
-        data: new Uint8Array(data.slice(0)),
-        enableXfa: false,
-      });
-      destroy = () => void task.destroy();
-      const doc = await task.promise;
-      if (cancelled || !host) return;
-      setStatus({ pages: doc.numPages });
-      const width = host.clientWidth - 32;
-      for (let n = 1; n <= Math.min(doc.numPages, MAX_PDF_PAGES) && !cancelled; n++) {
-        const page = await doc.getPage(n);
-        const base = page.getViewport({ scale: 1 });
-        const scale = Math.max(0.5, width / base.width);
-        const ratio = window.devicePixelRatio || 1;
-        const viewport = page.getViewport({ scale: scale * ratio });
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
-        canvas.style.width = `${Math.floor(viewport.width / ratio)}px`;
-        canvas.setAttribute("aria-label", `Page ${n}`);
-        canvas.setAttribute("role", "img");
-        host.appendChild(canvas);
-        await page.render({ canvas, viewport }).promise;
-      }
-    })().catch(() => !cancelled && setStatus((s) => ({ ...s, error: true })));
-    return () => {
-      cancelled = true;
-      destroy?.();
-      host?.replaceChildren();
-    };
-  }, [data]);
-  return (
-    <div className="canvas-pdf">
-      {status.error && <Note alert>Couldn't read this PDF. Download it to open it elsewhere.</Note>}
-      {!status.error && status.pages === 0 && <Note>Loading…</Note>}
-      <div ref={box} className="canvas-pdf-pages" />
-      {status.pages > MAX_PDF_PAGES && (
-        <p className="muted canvas-note">
-          Showing the first {MAX_PDF_PAGES} of {status.pages} pages. Open the file to see the rest.
-        </p>
       )}
     </div>
   );
@@ -322,77 +266,6 @@ function CsvView({ data, path }: { data: ArrayBuffer; path: string }) {
     [data, path],
   );
   return rows.length ? <Table rows={rows} /> : <Note>This file is empty.</Note>;
-}
-
-type Slide = { n: number; paragraphs: string[]; images: string[] };
-
-function SlidesView({ data }: { data: ArrayBuffer }) {
-  const [slides, setSlides] = useState<Slide[] | null>(null);
-  const [error, setError] = useState(false);
-  const urls = useRef<string[]>([]);
-  useEffect(() => {
-    let live = true;
-    import("fflate")
-      .then(({ unzipSync, strFromU8 }) => {
-        const zip = unzipSync(new Uint8Array(data), { filter: (f) => f.name.startsWith("ppt/") });
-        const xml = (name: string) =>
-          new DOMParser().parseFromString(strFromU8(zip[name] ?? new Uint8Array()), "application/xml");
-        const names = Object.keys(zip)
-          .map((name) => ({ name, n: Number(name.match(/^ppt\/slides\/slide(\d+)\.xml$/)?.[1]) }))
-          .filter((s) => s.n > 0)
-          .sort((a, b) => a.n - b.n);
-        const out = names.map(({ name, n }) => {
-          const doc = xml(name);
-          const paragraphs = Array.from(doc.getElementsByTagName("a:p"))
-            .map((p) =>
-              Array.from(p.getElementsByTagName("a:t"))
-                .map((t) => t.textContent ?? "")
-                .join(""),
-            )
-            .filter((t) => t.trim());
-          const rels = xml(name.replace("slides/", "slides/_rels/") + ".rels");
-          const images = Array.from(rels.getElementsByTagName("Relationship"))
-            .map((r) => r.getAttribute("Target") ?? "")
-            .filter((t) => /\.(png|jpe?g|gif|webp|svg)$/i.test(t))
-            .map((t) => `ppt/${t.replace(/^\.\.\//, "")}`)
-            .filter((media) => zip[media])
-            .map((media) => {
-              const type = media.toLowerCase().endsWith(".svg") ? "image/svg+xml" : "image/*";
-              const url = URL.createObjectURL(new Blob([zip[media] as BlobPart], { type }));
-              urls.current.push(url);
-              return url;
-            });
-          return { n, paragraphs, images };
-        });
-        if (live) setSlides(out);
-      })
-      .catch(() => live && setError(true));
-    return () => {
-      live = false;
-      for (const u of urls.current) URL.revokeObjectURL(u);
-      urls.current = [];
-    };
-  }, [data]);
-  if (error) return <Note alert>Couldn't read this presentation. Download it to open it elsewhere.</Note>;
-  if (!slides) return <Note>Loading…</Note>;
-  if (!slides.length) return <Note>This presentation has no slides.</Note>;
-  return (
-    <ol className="canvas-slides">
-      {slides.map((s) => (
-        <li key={s.n} className="canvas-slide">
-          <span className="canvas-slide-n">Slide {s.n}</span>
-          {s.paragraphs[0] && <h3>{s.paragraphs[0]}</h3>}
-          {s.paragraphs.slice(1).map((p, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: paragraphs have no identity but their place
-            <p key={i}>{p}</p>
-          ))}
-          {s.images.map((src) => (
-            <img key={src} src={src} alt="" />
-          ))}
-        </li>
-      ))}
-    </ol>
-  );
 }
 
 type NbOutput = { output_type: string; text?: string | string[]; data?: Record<string, string | string[]> };

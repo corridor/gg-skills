@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router";
-import type { Chat, ChatEvent, StreamStatus } from "../api";
+import type { Chat, ChatEvent, ChatFiles, StreamStatus } from "../api";
 import * as api from "../api";
 import { ChatPage } from "./ChatPage";
 
@@ -54,12 +54,17 @@ const chat = (over: Partial<Chat> = {}): Chat => ({
   ...over,
 });
 
-let emit: { event: (e: ChatEvent) => void; status: (s: StreamStatus) => void; error: () => void };
+let emit: {
+  event: (e: ChatEvent) => void;
+  status: (s: StreamStatus) => void;
+  error: () => void;
+  files: (f: ChatFiles) => void;
+};
 const close = vi.fn();
 
 beforeEach(() => {
-  vi.mocked(api.openChatStream).mockImplementation((_id, onEvent, onStatus, onError) => {
-    emit = { event: onEvent, status: onStatus, error: () => onError?.() };
+  vi.mocked(api.openChatStream).mockImplementation((_id, onEvent, onStatus, onError, onFiles) => {
+    emit = { event: onEvent, status: onStatus, error: () => onError?.(), files: (f) => onFiles?.(f) };
     return close;
   });
 });
@@ -312,6 +317,66 @@ test("a sent follow-up refetches and both answers show they're working on the ne
   // turn 1's "done" events don't count for turn 2
   await waitFor(() => expect(screen.getAllByText("Thinking", { selector: ".sr-only" })).toHaveLength(2));
   expect(screen.queryByText("Which is better?")).not.toBeInTheDocument();
+});
+
+test("a follow-up shows at once, above the answers written for it", async () => {
+  const turn2 = (e: ChatEvent): ChatEvent => ({ ...e, turn: 2 });
+  vi.mocked(api.getChat)
+    .mockResolvedValueOnce(chat())
+    .mockResolvedValue(
+      chat({
+        status: "running",
+        turn: 2,
+        can_vote: false,
+        can_follow_up: false,
+        messages: [{ turn: 2, text: "No, I want a PDF" }],
+        events: [...chat().events, turn2(ev(5, "a", "text", { text: "Making the PDF" }))],
+      }),
+    );
+  let accept: (v: { turn: number }) => void = () => {};
+  vi.mocked(api.sendFollowUp).mockReturnValue(new Promise((resolve) => (accept = resolve)));
+  renderPage();
+  await userEvent.type(await screen.findByPlaceholderText("Ask both a follow-up…"), "No, I want a PDF");
+  await userEvent.click(screen.getByRole("button", { name: "Send to both" }));
+  await act(async () => accept({ turn: 2 }));
+  // the message is on the page before the refetched chat arrives, and stays once it has
+  const bubble = await screen.findByText("No, I want a PDF", { selector: ".task-bubble" });
+  expect(await screen.findByText("Making the PDF")).toBeInTheDocument();
+  const followUp = screen.getByRole("region", { name: "Follow-up 1" });
+  expect(followUp).toContainElement(bubble);
+  expect(followUp).toHaveTextContent("Making the PDF");
+  expect(screen.getByRole("region", { name: "Task" })).toHaveTextContent("Alpha answer");
+  expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+});
+
+test("a side's files show as soon as the stream sends them, while the other side still works", async () => {
+  vi.mocked(api.getChat).mockResolvedValue(
+    chat({
+      status: "running",
+      can_vote: false,
+      can_follow_up: false,
+      events: [ev(1, "a", "text", { text: "Alpha answer" }), ev(2, "a", "done", {})],
+      files: { a: [], b: [] },
+    }),
+  );
+  renderPage();
+  await waitForStream();
+  expect(screen.queryByRole("button", { name: "deck.pptx" })).not.toBeInTheDocument();
+  act(() => emit.files({ a: ["deck.pptx"], b: [] }));
+  expect(await screen.findByRole("button", { name: "deck.pptx" })).toBeInTheDocument();
+  expect(screen.getAllByText("Thinking", { selector: ".sr-only" })).toHaveLength(1);
+});
+
+test("with a file open, the chat beside it shows only the answer it belongs to", async () => {
+  vi.mocked(api.getChat).mockResolvedValue(chat());
+  renderPage();
+  expect(await screen.findByRole("heading", { name: "Answer B" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "index.html" }));
+  expect(screen.getByRole("complementary", { name: "File index.html" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Answer A" })).toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Answer B" })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Close preview" }));
+  expect(screen.getByRole("heading", { name: "Answer B" })).toBeInTheDocument();
 });
 
 test("a plan-limited chat links to ChatGPT usage", async () => {
