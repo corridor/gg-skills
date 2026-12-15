@@ -59,8 +59,9 @@ def decode_line(line: str) -> dict[str, Any]:
 
 
 def mentions_skill_dir(line: str, directory: str | None) -> bool:
-    # The same path may appear absolute, under ~, or relative to the sandbox user's home.
-    return directory is not None and directory.removeprefix("/home/agent/") in line
+    # The same path may appear absolute, under ~, or relative to the sandbox user's home, or (for a skill installed
+    # in the workspace of a chat run on the visitor's computer) relative to the workspace.
+    return directory is not None and directory.removeprefix("/home/agent/").removeprefix("/workspace/") in line
 
 
 # Appended to the skill side's first prompt, so the agent's words don't give away which side has the skill.

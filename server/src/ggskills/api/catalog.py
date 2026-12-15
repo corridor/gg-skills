@@ -22,7 +22,13 @@ def _like_pattern(text: str) -> str:
     return f"%{escaped}%"
 
 
-def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness], *, siwc_enabled: bool = False) -> APIRouter:
+def router(
+    sessionmaker: Sessionmaker,
+    harnesses: Mapping[str, Harness],
+    *,
+    siwc_enabled: bool = False,
+    local_harnesses: Mapping[str, Harness] | None = None,
+) -> APIRouter:
     r = APIRouter()
 
     @r.get("/api/options")
@@ -30,6 +36,10 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness], *, siwc
         return {
             "siwc_enabled": siwc_enabled,
             "harnesses": [{"id": h.id, "label": h.label, "models": list(h.models)} for h in harnesses.values()],
+            # what gg-login can run on the visitor's own computer, on their own subscription
+            "local_harnesses": [
+                {"id": h.id, "label": h.label, "models": list(h.models)} for h in (local_harnesses or {}).values()
+            ],
         }
 
     def playable():

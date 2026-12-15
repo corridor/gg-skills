@@ -244,3 +244,77 @@ test("a skill just picked in the Library wins over a kept draft", () => {
   expect(screen.getByLabelText("Prompt")).toHaveValue("");
   expect(screen.getByTitle("Mode")).toHaveTextContent("Blind test");
 });
+
+describe("running on your own computer", () => {
+  const withLocal: Options = {
+    ...options,
+    local_harnesses: [
+      { id: "claude-code", label: "Claude Code", models: ["Sonnet 5.5"] },
+      { id: "codex", label: "Codex", models: ["gpt-6.2-sol"] },
+    ],
+  };
+  const health = {
+    ok: true,
+    name: "gg-login",
+    version: "0.1.0",
+    clis: { claude: { found: true, version: "2.1.345" }, codex: { found: false } },
+  };
+  afterEach(() => {
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  });
+
+  async function pickWhere(name: string) {
+    await userEvent.click(screen.getByTitle("Runs on"));
+    await userEvent.click(screen.getByRole("option", { name: new RegExp(`^${name}`) }));
+  }
+
+  test("there is no choice when the server offers no local harnesses", () => {
+    render(<Composer options={options} onSubmit={() => {}} busy={false} />);
+    expect(screen.queryByTitle("Runs on")).not.toBeInTheDocument();
+  });
+
+  test("waits for gg-login, then starts a local chat", async () => {
+    let reachable = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        if (!reachable) throw new TypeError("Failed to fetch");
+        return new Response(JSON.stringify(health), { status: 200 });
+      }),
+    );
+    const onSubmit = vi.fn();
+    render(<Composer options={withLocal} onSubmit={onSubmit} busy={false} initialSkill={skills[0]} />);
+    await pickWhere("My computer");
+    expect(screen.getByText(/gg-login\.mjs \| node --input-type=module/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Prompt"), "Build X");
+    expect(screen.getByRole("button", { name: "Start →" })).toBeDisabled();
+
+    reachable = true;
+    expect(await screen.findByText(/gg-login connected/, {}, { timeout: 4000 })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Start →" }));
+    expect(onSubmit).toHaveBeenCalledWith({
+      skillId: "s1",
+      harness: "claude-code",
+      model: "Sonnet 5.5",
+      task: "Build X",
+      mode: "test",
+      billing: "local",
+    });
+    expect(localStorage.getItem("ggskills.where")).toBe("local");
+  });
+
+  test("says when gg-login can't find the chosen CLI", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify(health), { status: 200 })),
+    );
+    render(<Composer options={withLocal} onSubmit={() => {}} busy={false} initialSkill={skills[0]} />);
+    await pickWhere("My computer");
+    await userEvent.click(screen.getByTitle("Harness"));
+    await userEvent.click(screen.getByRole("option", { name: /^Codex/ }));
+    expect(await screen.findByText(/can't find the Codex CLI/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Prompt"), "Build X");
+    expect(screen.getByRole("button", { name: "Start →" })).toBeDisabled();
+  });
+});

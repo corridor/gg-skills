@@ -18,10 +18,10 @@ class AnyHttpsGitHub:
 async def test_options_hide_codex_without_models(make_api):
     async with make_api(settings=api_settings(codex_models=[])).client() as c:
         body = (await c.get("/api/options")).json()
-    assert body == {
-        "siwc_enabled": False,
-        "harnesses": [{"id": "claude-code", "label": "Claude Code", "models": ["Sonnet 5.5", "Opus 5.5", "Haiku 5.5"]}],
-    }
+    assert body["siwc_enabled"] is False
+    assert body["harnesses"] == [
+        {"id": "claude-code", "label": "Claude Code", "models": ["Sonnet 5.5", "Opus 5.5", "Haiku 5.5"]}
+    ]
     async with make_api(settings=api_settings(codex_models=["gpt-5.5-codex"])).client() as c:
         body = (await c.get("/api/options")).json()
     assert [h["id"] for h in body["harnesses"]] == ["claude-code", "codex"]

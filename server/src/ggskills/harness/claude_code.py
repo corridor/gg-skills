@@ -15,11 +15,18 @@ class ClaudeCode:
         "Haiku 5.5": "claude-haiku-5-5",
     }
 
+    def __init__(self, skills_dir: str = SKILLS_DIR) -> None:
+        # where the skill is installed; a chat run on the visitor's computer has it in its workspace
+        self.skills_dir = skills_dir
+
     def skill_dir(self, skill_name: str) -> str:
-        return f"{SKILLS_DIR}/{skill_name}"
+        return f"{self.skills_dir}/{skill_name}"
+
+    def first_prompt(self, task: str, skill_name: str | None) -> str:
+        return f"/{skill_name} {task}{QUIET_SKILL}" if skill_name else task
 
     def first_turn_argv(self, task: str, skill_name: str | None, model_id: str) -> list[str]:
-        prompt = f"/{skill_name} {task}{QUIET_SKILL}" if skill_name else task
+        prompt = self.first_prompt(task, skill_name)
         return [
             "claude",
             "-p",

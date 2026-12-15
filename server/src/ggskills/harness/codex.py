@@ -14,8 +14,12 @@ class Codex:
     id = "codex"
     label = "Codex"
 
-    def __init__(self, models: dict[str, str], gateway_url: str = "http://gateway:8081") -> None:
+    def __init__(
+        self, models: dict[str, str], gateway_url: str = "http://gateway:8081", skills_dir: str = SKILLS_DIR
+    ) -> None:
         self.models = models
+        # where the skill is installed; a chat run on the visitor's computer has it in its workspace
+        self.skills_dir = skills_dir
         base_url = json.dumps(f"{gateway_url.rstrip('/')}/openai/v1")
         self.provider_flags = [
             "-c",
@@ -27,10 +31,13 @@ class Codex:
         ]
 
     def skill_dir(self, skill_name: str) -> str:
-        return f"{SKILLS_DIR}/{skill_name}"
+        return f"{self.skills_dir}/{skill_name}"
+
+    def first_prompt(self, task: str, skill_name: str | None) -> str:
+        return f"${skill_name} {task}{QUIET_SKILL}" if skill_name else task
 
     def first_turn_argv(self, task: str, skill_name: str | None, model_id: str) -> list[str]:
-        prompt = f"${skill_name} {task}{QUIET_SKILL}" if skill_name else task
+        prompt = self.first_prompt(task, skill_name)
         return ["codex", "exec", *COMMON_FLAGS, "-C", WORKSPACE, *self.provider_flags, "-m", model_id, "--", prompt]
 
     def resume_argv(self, session_id: str, message: str, model_id: str) -> list[str]:

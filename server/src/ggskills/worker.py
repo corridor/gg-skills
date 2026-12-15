@@ -15,6 +15,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ggskills.billing import spend_today_usd
+from ggskills.chats import local as local_runs
 from ggskills.chats.runner import RunnerDeps, run_first_turn, run_followup
 from ggskills.config import Settings
 from ggskills.db.models import Chat, ChatClosure, ChatFollowup
@@ -59,15 +60,19 @@ async def recover_orphans(session: AsyncSession) -> None:
     """Takes over what a previous worker left behind; its sandboxes are gone. The caller commits.
 
     `ready` chats can no longer take follow-ups (they stay votable); a first turn cut off mid-run is void; a
-    follow-up cut off mid-run returns the chat to `ready`.
+    follow-up cut off mid-run returns the chat to `ready`. Chats run on visitors' own computers (billing `local`)
+    were never this worker's: their browsers run them, and `local_runs.sweep` ends the ones they abandon.
     """
     now = datetime.now(UTC)
+    ours = Chat.billing != "local"
     await session.execute(
-        update(Chat).where(Chat.status == "ready", Chat.sandboxes_closed_at.is_(None)).values(sandboxes_closed_at=now)
+        update(Chat)
+        .where(ours, Chat.status == "ready", Chat.sandboxes_closed_at.is_(None))
+        .values(sandboxes_closed_at=now)
     )
     await session.execute(
         update(Chat)
-        .where(Chat.status == "running", Chat.turn == 1)
+        .where(ours, Chat.status == "running", Chat.turn == 1)
         .values(
             status="void",
             result=None,
@@ -80,7 +85,7 @@ async def recover_orphans(session: AsyncSession) -> None:
     )
     await session.execute(
         update(Chat)
-        .where(Chat.status == "running", Chat.turn > 1)
+        .where(ours, Chat.status == "running", Chat.turn > 1)
         .values(status="ready", finished_at=now, sandboxes_closed_at=now)
     )
     await session.execute(update(ChatFollowup).where(ChatFollowup.status == "running").values(status="done"))
@@ -228,6 +233,10 @@ async def worker_loop(
                 await _look_after_sandboxes(deps)
             except Exception:
                 log.exception("looking after kept sandboxes failed")
+            try:
+                await local_runs.sweep(deps.sessionmaker, deps.settings.local_idle_s, datetime.now(UTC))
+            except Exception:
+                log.exception("ending abandoned local chats failed")
             try:
                 while len(running) < deps.settings.max_concurrent_chats:
                     claimed = await _claim_followup(deps)

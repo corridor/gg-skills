@@ -9,8 +9,10 @@ import {
   type SuggestedSkill,
   signIn,
 } from "../api";
-import { type Draft, forgetReturn, keepDraft, returnedDraft } from "../draft";
+import { type Draft, forgetReturn, keepDraft, returnedDraft, type Where } from "../draft";
+import { LOCAL_CLI } from "../local";
 import { ChatGPTConnect } from "./ChatGPTConnect";
+import { LocalSetup, useBridge } from "./LocalSetup";
 import { PillPicker } from "./PillPicker";
 import { starsLabel } from "./SkillLibrary";
 import { SourceLink } from "./SourceLink";
@@ -56,6 +58,20 @@ const MODES: { value: Mode; label: string; hint: string }[] = [
   { value: "test", label: "Blind test", hint: "Two agents, you vote" },
   { value: "use", label: "Just use", hint: "One agent, no vote" },
 ];
+
+const WHERE: { value: Where; label: string; hint: string }[] = [
+  { value: "server", label: "GG Skills", hint: "Runs in our sandboxes" },
+  { value: "local", label: "My computer", hint: "Your own Claude Code or Codex, with gg-login" },
+];
+const WHERE_KEY = "ggskills.where";
+
+function savedWhere(): Where {
+  try {
+    return localStorage.getItem(WHERE_KEY) === "local" ? "local" : "server";
+  } catch {
+    return "server";
+  }
+}
 
 function findError(e: unknown): string {
   if (e instanceof ApiError && e.code === "finder_limit")
@@ -136,25 +152,35 @@ export function Composer({
   const [mode, setMode] = useState<Mode>(back?.mode ?? "test");
   const [harnessId, setHarnessId] = useState<string | undefined>(back?.harness);
   const [model, setModel] = useState<string | undefined>(back?.model);
+  const localHarnesses = options.local_harnesses ?? [];
+  const [whereChoice, setWhere] = useState<Where>(() => back?.where ?? savedWhere());
+  const where: Where = localHarnesses.length ? whereChoice : "server";
+  const local = where === "local";
+  const bridge = useBridge(local);
   const [preferChatGPT, setPreferChatGPT] = useState(true);
   const [finding, setFinding] = useState<Finding>({ state: "idle" });
   // a find pressed before sign-in, still to run; a ref, so it runs once even when effects run twice
   const findOnceSignedIn = useRef(back?.resume === "find");
 
   const trimmed = task.trim();
-  const harness = options.harnesses.find((h) => h.id === harnessId) ?? options.harnesses[0];
+  const harnesses = local ? localHarnesses : options.harnesses;
+  const harness = harnesses.find((h) => h.id === harnessId) ?? harnesses[0];
   const chosenModel = harness ? (harness.models.find((m) => m === model) ?? harness.models[0]) : undefined;
-  const showChatGPT = options.siwc_enabled && harness?.id === "codex" && chatgptConnected !== undefined;
+  const cli = harness ? LOCAL_CLI[harness.id] : undefined;
+  // a chat on your computer can start once gg-login answers and has the chosen harness's CLI
+  const localReady = !local || (!!bridge && !!cli && bridge.clis[cli]?.found);
+  const showChatGPT =
+    !local && options.siwc_enabled && harness?.id === "codex" && chatgptConnected !== undefined;
   const usingPlan = !!chatgptConnected && preferChatGPT;
   const suggested = finding.state === "done" ? finding.skills : [];
   // Suggestions are for the task they were found for: once it changes, the button finds again.
   const stale = finding.state === "done" && finding.task !== trimmed;
   const choosing = finding.state === "done" && !stale && suggested.length > 0;
 
-  const draft: Draft = { task, skill, prompt, mode, harness: harnessId, model };
+  const draft: Draft = { task, skill, prompt, mode, harness: harnessId, model, where: whereChoice };
   // Kept as it changes, so any trip to sign-in (a button here, an expired session) brings it all back.
   // biome-ignore lint/correctness/useExhaustiveDependencies: `draft` is rebuilt from exactly these on every render
-  useEffect(() => keepDraft(draft), [task, skill, prompt, mode, harnessId, model]);
+  useEffect(() => keepDraft(draft), [task, skill, prompt, mode, harnessId, model, whereChoice]);
   // The return from sign-in is handled once; a later visit to the start page begins empty.
   useEffect(() => forgetReturn(), []);
 
@@ -198,7 +224,7 @@ export function Composer({
   const start = (e: FormEvent) => {
     e.preventDefault();
     const text = prompt.trim();
-    if (!skill || busy || !harness || !chosenModel || !text) return;
+    if (!skill || busy || !harness || !chosenModel || !text || !localReady) return;
     if (signedOut) {
       signInKeeping();
       return;
@@ -209,18 +235,35 @@ export function Composer({
       model: chosenModel,
       task: text,
       mode,
-      ...(showChatGPT && { billing: usingPlan ? "chatgpt" : "corridor" }),
+      ...(local ? { billing: "local" } : showChatGPT && { billing: usingPlan ? "chatgpt" : "corridor" }),
     });
   };
 
   // The bottom row's pills: the same in both steps, so the box keeps its look.
   const pickers = (
     <>
+      {localHarnesses.length > 0 && (
+        <PillPicker
+          title="Runs on"
+          label={WHERE.find((w) => w.value === where)?.label ?? "GG Skills"}
+          selected={where}
+          items={WHERE}
+          onPick={(value) => {
+            const next = value as Where;
+            setWhere(next);
+            setHarnessId(undefined);
+            setModel(undefined);
+            try {
+              localStorage.setItem(WHERE_KEY, next);
+            } catch {}
+          }}
+        />
+      )}
       <PillPicker
         title="Harness"
         label={harness ? harness.label : "No harness"}
         selected={harness?.id}
-        items={options.harnesses.map((h) => ({ value: h.id, label: h.label }))}
+        items={harnesses.map((h) => ({ value: h.id, label: h.label }))}
         onPick={(id) => {
           setHarnessId(id);
           setModel(undefined);
@@ -291,7 +334,11 @@ export function Composer({
           onPick={(value) => setMode(value as Mode)}
         />
         {pickers}
-        <button type="submit" className="go" disabled={busy || !prompt.trim() || !harness || !chosenModel}>
+        <button
+          type="submit"
+          className="go"
+          disabled={busy || !prompt.trim() || !harness || !chosenModel || !localReady}
+        >
           Start →
         </button>
       </div>
@@ -360,6 +407,7 @@ export function Composer({
   return (
     <>
       {form}
+      {local && <LocalSetup health={bridge} cli={cli} cliLabel={harness?.label} />}
       {showChatGPT && (
         <ChatGPTConnect
           connected={!!chatgptConnected}

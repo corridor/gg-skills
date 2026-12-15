@@ -22,8 +22,10 @@ import { ChatGPTSignIn } from "../components/ChatGPTConnect";
 import { ConsentDialog } from "../components/ConsentDialog";
 import { FileCanvas } from "../components/FileCanvas";
 import { type BarMode, FollowUpBox } from "../components/FollowUpBox";
+import { LocalSetup, useBridge } from "../components/LocalSetup";
 import { SourceLink } from "../components/SourceLink";
 import { VoteBar } from "../components/VoteBar";
+import { isLocalTurnActive, LOCAL_CLI, startLocalTurn, stopLocalTurn } from "../local";
 import { errorMessage } from "./StartPage";
 
 const FINAL = ["voted", "void", "auto"];
@@ -134,6 +136,29 @@ export function ChatPage() {
   const isFinal = chat ? FINAL.includes(chat.status) : false;
   const loaded = chat !== null;
 
+  // A chat on the visitor's own computer: this page runs its turn on gg-login, once gg-login answers.
+  const localTurn =
+    chat?.billing === "local" && chat.is_owner && chat.status === "running" ? chat.turn : null;
+  const localCli = chat ? LOCAL_CLI[chat.harness] : undefined;
+  const [localStarted, setLocalStarted] = useState<string | null>(null);
+  const waitingForBridge =
+    localTurn !== null && localStarted !== `${id}:${localTurn}` && !isLocalTurnActive(id);
+  const bridge = useBridge(waitingForBridge);
+  useEffect(() => {
+    if (localTurn === null || !bridge || !localCli || !bridge.clis[localCli]?.found) return;
+    setLocalStarted(`${id}:${localTurn}`);
+    startLocalTurn(id, localTurn).catch((e) => {
+      // 409: the turn was already cut off or is over; the chat says how it ended
+      if (e instanceof ApiError && e.status === 409) void refetch();
+      else if (e instanceof ApiError && e.status === 401) signIn();
+      else setError(errorMessage(e));
+    });
+  }, [id, localTurn, localCli, bridge, refetch]);
+  // a local chat that ended (stopped, voided) stops its CLIs on gg-login
+  useEffect(() => {
+    if (isFinal) stopLocalTurn(id);
+  }, [id, isFinal]);
+
   useEffect(() => {
     if (!loaded || isFinal) return;
     const close = openChatStream(
@@ -193,6 +218,7 @@ export function ChatPage() {
   const stop = async () => {
     setStopping(true);
     setError(null);
+    stopLocalTurn(id);
     try {
       await apply(() => stopChat(id));
       refreshChats();
@@ -216,7 +242,7 @@ export function ChatPage() {
         model: chat.model,
         task: chat.task,
         mode: chat.mode,
-        ...(chat.billing === "chatgpt" && { billing: chat.billing }),
+        ...((chat.billing === "chatgpt" || chat.billing === "local") && { billing: chat.billing }),
       });
       refreshChats();
       navigate(`/c/${next}`);
@@ -272,6 +298,14 @@ export function ChatPage() {
   const dailyLimited = chat.failure_reason === "daily_limit";
   const chatgptDisconnected = chat.failure_reason === "chatgpt_disconnected";
   const stopped = chat.failure_reason === "stopped";
+  const interrupted = chat.failure_reason === "interrupted";
+  const localFailed = chat.failure_reason === "local_failed";
+  // what the CLI on the visitor's computer said when it failed (a usage limit, an expired sign-in): gg-login's
+  // report comes after the parser's generic "did not complete" line
+  const localErrors = chat.events
+    .filter((e) => e.kind === "error" && typeof e.payload.message === "string")
+    .map((e) => String(e.payload.message))
+    .slice(-1);
   const running = chat.status === "running";
   // A chat that just uses the skill has one answer, side a, with the skill; there is nothing to vote on or reveal.
   const single = chat.mode === "use";
@@ -315,6 +349,7 @@ export function ChatPage() {
         <span className="muted">
           {chat.harness_label} · {chat.model}
           {chat.billing === "chatgpt" && " · your ChatGPT plan"}
+          {chat.billing === "local" && " · on your computer"}
         </span>
         <span className="chat-mode">{single ? "Just use" : "Blind test"}</span>
       </div>
@@ -326,6 +361,7 @@ export function ChatPage() {
             role="status"
           >{`Waiting for a free sandbox · ${chat.queue_position} ahead of you`}</p>
         )}
+        {waitingForBridge && <LocalSetup health={bridge} cli={localCli} cliLabel={chat.harness_label} />}
         <div className="answers">
           {column("a")}
           {!single && column("b")}
@@ -346,6 +382,23 @@ export function ChatPage() {
               <p className="verdict">
                 {single ? "You stopped this chat." : "You stopped this chat. It doesn't count."}
               </p>
+            ) : interrupted || localFailed ? (
+              <>
+                <p className="verdict">
+                  {interrupted
+                    ? "The run on your computer stopped before it finished: the page was closed or reloaded, or gg-login stopped."
+                    : "The CLI on your computer didn't finish."}
+                  {!single && " This chat doesn't count."}
+                </p>
+                {localErrors.map((message) => (
+                  <p key={message} className="muted">
+                    {message}
+                  </p>
+                ))}
+                <button type="button" className="btn-primary" onClick={runAgain} disabled={rerunning}>
+                  Run it again
+                </button>
+              </>
             ) : planLimited ? (
               <>
                 <strong>Usage limit reached</strong>

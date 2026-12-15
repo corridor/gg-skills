@@ -9,8 +9,10 @@ export type Me = {
 };
 
 export type Harness = { id: string; label: string; models: string[] };
-export type Options = { harnesses: Harness[]; siwc_enabled: boolean };
-export type Billing = "corridor" | "chatgpt";
+/** `local_harnesses`: what gg-login can run on the visitor's own computer, on their own subscription. */
+export type Options = { harnesses: Harness[]; siwc_enabled: boolean; local_harnesses?: Harness[] };
+/** corridor: our key; chatgpt: the visitor's ChatGPT plan; local: their own CLI, on their computer (gg-login). */
+export type Billing = "corridor" | "chatgpt" | "local";
 /** test: a blind test, two agents and a vote; use: one agent with the skill, no vote, private to its owner. */
 export type Mode = "test" | "use";
 

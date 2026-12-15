@@ -11,6 +11,7 @@ GG Skills finds out which agent skills actually help. A visitor picks a skill an
 - **A skill picker.** It has search, category filters, and a source link on every skill.
 - **A skill finder.** A visitor describes their task and an agent suggests the three skills that fit it best, each with a reason. The agent searches the catalog by meaning with a small local embedding model, so searching costs no tokens.
 - **A leaderboard.** It shows how often each skill's side wins, overall or per harness.
+- **Chats on your own computer.** With [gg-login](gg-login/README.md) running (`curl -fsSL https://ggskills.genguardx.ai/gg-login.mjs | node --input-type=module`), a visitor can pick **Runs on: My computer**. The chat then runs on the Claude Code or Codex CLI they're already signed in to, on their own subscription. Answers, files, and votes still land on GG Skills like any other chat.
 - **Usage limits.** Visitors get a daily budget, priced per model, and see it only as a 0–100% meter on the Settings page. Admins have no limit and see exact tokens and cost, their own and the whole site's.
 
 ## How it works
@@ -37,6 +38,7 @@ flowchart LR
 | `server/` worker | Claims queued chats and runs both sides at once. It installs the skill on one side only and collects each side's files. |
 | `server/` gateway | The only way out of a sandbox. It swaps the short-lived chat token for the real provider key, meters every token, and enforces caps. |
 | `sandbox/` | The image both sides run in, with the agent CLIs pinned. See [sandbox/README.md](sandbox/README.md). |
+| `gg-login/` | The npm package a visitor runs on their own computer so chats use their own Claude Code or Codex CLI. See [Chats on your own computer](#chats-on-your-own-computer). |
 | Postgres | Users, skills, chats, events, votes, and token usage. Skill files are stored once per unique content (by SHA-256), so identical files across skills and versions cost nothing extra. |
 
 A chat's outcome is decided like this:
@@ -113,6 +115,32 @@ The finder (`POST /api/skills/recommend`) gives a signed-in visitor up to three 
 - **Model files.** The embedding model (about 130 MB) downloads on first use into `GGSKILLS_EMBEDDING_CACHE_DIR`.
 - **Limits and cost.** Visitors get `GGSKILLS_FINDER_PER_USER_PER_DAY` finds a day (30 by default); admins have no limit. Admins see the finder's spending on the Settings page.
 
+## Chats on your own computer
+
+A hosted service may not use a customer's Claude Code or Codex subscription for them. The CLI running on the customer's own computer may. gg-login lets GG Skills stay hosted while the agents run on the visitor's computer:
+
+```mermaid
+flowchart LR
+    Page[GG Skills page] -- claim turn, lines, files, done --> API
+    Page -- run, files --> Bridge[gg-login on 127.0.0.1:5180]
+    Bridge --> CLI[claude / codex, signed in by the visitor]
+```
+
+1. The visitor starts gg-login and picks **Runs on: My computer** in the composer. The page checks `http://127.0.0.1:5180/health` until gg-login answers.
+2. A local chat (`billing = "local"`) starts `running` straight away. No worker or sandbox is involved, and no daily chat cap, budget, or spend pause applies, because Corridor pays only for moderation.
+3. The chat page claims the turn (`POST /api/chats/{id}/local/claim`). The claim returns, for each side, the CLI, model, and prompt, and for the skill side, the skill's files. A turn can be claimed once. A second claim, after a reload mid-turn, ends the turn as `interrupted`.
+4. gg-login makes a fresh workspace per side. It installs the skill as a project skill (`.claude/skills/<name>` or `.agents/skills/<name>`) and runs the CLI with its own sandbox: Claude Code with `acceptEdits` and its Bash sandbox, Codex with `workspace-write`. Both run without the visitor's own settings or MCP servers and without web access. gg-login rewrites the workspace path to `/workspace` in every output line.
+5. The page forwards the CLI's lines to `POST …/local/{side}/lines`. The server parses them with the same harness parsers a server sandbox uses, so hiding, masking, voting, and the reveal work unchanged. After the CLI exits, the page uploads the side's files (`PUT …/local/{side}/files/{path}`) and reports the exit (`POST …/local/{side}/done`). The last side's report saves the turn's outcome.
+
+How it differs from a server chat:
+
+- **Failures.** A side that fails on the visitor's computer voids the chat instead of losing it, because the usual cause is the visitor's plan limit, an expired sign-in, or gg-login stopping. The CLI's own error message is shown. Only a side that runs out of time loses to one that finished.
+- **Skill loaded.** No gateway sees the skill reach the model. The first prompt invokes the skill explicitly, and the CLI expands it from the installed copy, so a skill side that finishes its first turn counts as having loaded it.
+- **Abandoned runs.** If the page stops reporting for `GGSKILLS_LOCAL_IDLE_S` (120 seconds by default), the worker ends the turn. Lines arrive constantly, and the page sends an empty batch every 30 seconds as a heartbeat.
+- **Codex models.** `GGSKILLS_LOCAL_CODEX_MODELS` lists the Codex models offered locally. Claude Code offers the same models as on the server.
+
+gg-login accepts requests only from GG Skills' own origins (`https://ggskills.genguardx.ai` and the local dev server; add more with `GG_LOGIN_ORIGINS`). It answers only on its own address, which blocks DNS rebinding, and it opts in to Chrome's Private Network Access. The site serves the one copy of gg-login at `/gg-login.mjs`: the web build copies `gg-login/bin/gg-login.mjs` into `web/dist`, and the dev server serves it the same way. Visitors start it with `curl -fsSL https://ggskills.genguardx.ai/gg-login.mjs | node --input-type=module`, which needs Node 18 or later. Once the npm package is published, `npx gg-login` works too. To try it from a checkout, run `node gg-login/bin/gg-login.mjs`. To publish a new version, bump `gg-login/package.json` and run `npm publish` in `gg-login/`.
+
 ## Limits and admins
 
 | Who | Limit | Settings page shows |
@@ -122,7 +150,7 @@ The finder (`POST /api/skills/recommend`) gives a signed-in visitor up to three 
 
 - **Who's an admin:** anyone who signs in with GitHub and either has a verified email on `GGSKILLS_ADMIN_EMAIL_DOMAIN` (`corridorplatforms.com`) or has a login listed in `GGSKILLS_ADMIN_GITHUB_LOGINS`, a JSON list such as `["octocat"]`. The list is for a GitHub app that isn't allowed to read emails. Both are checked on every sign-in.
 - **When the budget runs out:** new chats are refused. A chat already running stops at the gateway and is void, so neither side is blamed.
-- **Plan-billed chats:** chats billed to a visitor's own ChatGPT plan don't count against the budget.
+- **Plan-billed chats:** chats billed to a visitor's own ChatGPT plan, or run on their own computer with gg-login, don't count against the budget.
 - **Site-wide ceiling:** `GGSKILLS_DAILY_SPEND_CEILING_USD` pauses all new chats once the whole site has spent that much in a day.
 - **Runaway guard:** `GGSKILLS_PER_SIDE_TOKEN_CAP` stops any single side that runs away with tokens.
 

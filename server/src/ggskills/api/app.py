@@ -10,7 +10,7 @@ from ggskills.api.auth import GitHubOAuth, Sessionmaker
 from ggskills.chats.files import FileStore
 from ggskills.config import Settings
 from ggskills.finder.agent import SkillFinder
-from ggskills.harness.registry import harnesses
+from ggskills.harness.registry import harnesses, local_harnesses
 from ggskills.moderation import Moderator
 from ggskills.siwc.oauth import SIWCClient
 
@@ -33,6 +33,7 @@ def create_app(
             f"GGSKILLS_SECRET_KEY must be at least {MIN_SECRET_KEY_CHARS} characters: it signs the session cookie"
         )
     registry = harnesses(settings)
+    local = local_harnesses(settings)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(
@@ -51,7 +52,9 @@ def create_app(
 
     app.include_router(auth.router(settings, sessionmaker, github_oauth))
     app.include_router(siwc.router(settings, sessionmaker, siwc_client or SIWCClient(settings)))
-    app.include_router(catalog.router(sessionmaker, registry, siwc_enabled=settings.siwc_enabled))
+    app.include_router(
+        catalog.router(sessionmaker, registry, siwc_enabled=settings.siwc_enabled, local_harnesses=local)
+    )
     app.include_router(finder.router(settings, sessionmaker, skill_finder))
-    app.include_router(chats.router(settings, sessionmaker, moderator, files, registry))
+    app.include_router(chats.router(settings, sessionmaker, moderator, files, registry, local))
     return app

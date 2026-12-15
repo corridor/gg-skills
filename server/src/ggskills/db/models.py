@@ -138,7 +138,7 @@ class Chat(Base):
         CheckConstraint(
             "result_source IS NULL OR " + _in("result_source", ("vote", "auto")), name="chats_result_source_check"
         ),
-        CheckConstraint(_in("billing", ("corridor", "chatgpt")), name="chats_billing_check"),
+        CheckConstraint(_in("billing", ("corridor", "chatgpt", "local")), name="chats_billing_check"),
         CheckConstraint(_in("mode", ("test", "use")), name="chats_mode_check"),
     )
 
@@ -167,8 +167,11 @@ class Chat(Base):
     hidden: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     # set once the chat's sandboxes are shut down; follow-ups are possible only while it is null
     sandboxes_closed_at: Mapped[datetime | None]
-    # who pays for the model calls: Corridor's API key, or the visitor's ChatGPT plan (Codex only)
+    # who pays for the model calls: Corridor's API key, the visitor's ChatGPT plan (Codex only), or the visitor's
+    # own CLI subscription on their own computer (local: run by gg-login, driven from their browser)
     billing: Mapped[str] = mapped_column(String, default="corridor", server_default="corridor")
+    # a local chat's current turn as handed to the visitor's browser: {"turn", "run_id", "done": {side: {...}}}
+    local_run: Mapped[dict[str, Any] | None]
     # test: a blind test, the skill on one of two sides and a vote; use: one side with the skill, no vote
     mode: Mapped[str] = mapped_column(String, default="test", server_default="test")
     created_at: Mapped[datetime] = _created_at()

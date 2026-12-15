@@ -42,6 +42,11 @@ class Settings(BaseSettings):
     finder_per_user_per_day: int = 30
     # where the local embedding model is kept between restarts; empty means fastembed's default (a temp folder)
     embedding_cache_dir: str = ""
+    # Codex models a visitor can run on their own computer with gg-login, on their own ChatGPT plan
+    local_codex_models: list[str] = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]
+    # a chat running on a visitor's computer that sends nothing for this long (the tab closed, gg-login stopped)
+    # is taken as interrupted
+    local_idle_s: int = 120
     chat_max_s: int = 3600
     idle_shutdown_s: int = 900
     max_turns: int = 5

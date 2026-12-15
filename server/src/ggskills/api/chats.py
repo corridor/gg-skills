@@ -25,6 +25,7 @@ from sse_starlette import EventSourceResponse, ServerSentEvent
 from ggskills.api.auth import Sessionmaker, current_user, error_response
 from ggskills.billing import over_budget, unlimited
 from ggskills.catalog.github import source_url
+from ggskills.chats import local as local_runs
 from ggskills.chats.files import FileStore
 from ggskills.chats.rules import (
     Mode,
@@ -91,6 +92,19 @@ class VoteBody(BaseModel):
 
 class FollowUpBody(BaseModel):
     text: str
+
+
+class LocalLines(BaseModel):
+    run_id: str
+    lines: list[str] = []
+
+
+class LocalDone(BaseModel):
+    run_id: str
+    exit_code: int | None = None
+    error: Literal["timeout", "failed", "cli_missing", "workspace_gone", "stopped"] | None = None
+    version: str | None = None
+    message: str | None = None
 
 
 def outcome_sentence(result: str | None, skill_name: str) -> str | None:
@@ -185,8 +199,15 @@ def router(
     moderator: Moderator,
     files: FileStore,
     harnesses: Mapping[str, Harness],
+    local_harnesses: Mapping[str, Harness] | None = None,
 ) -> APIRouter:
     r = APIRouter()
+    # the CLIs gg-login runs on the visitor's own computer, and each running side's stream between line batches
+    local = local_harnesses or {}
+    streams = local_runs.SideStreams()
+
+    def harness_for(chat: Chat) -> Harness | None:
+        return (local if chat.billing == "local" else harnesses).get(chat.harness)
 
     async def chat_json(session: AsyncSession, chat: Chat, user: User | None) -> dict[str, Any]:
         version = await session.get_one(SkillVersion, chat.skill_version_id)
@@ -203,7 +224,7 @@ def router(
         is_owner = user is not None and user.id == chat.user_id
         failure = chat.failure or {}
         failure_side = failure.get("side")
-        harness = harnesses.get(chat.harness)
+        harness = harness_for(chat)
         return {
             "id": str(chat.id),
             "status": chat.status,
@@ -290,6 +311,48 @@ def router(
             return error_response(422, "moderation", reason=verdict.reason)
         return attempt
 
+    async def create_local_chat(session: AsyncSession, user: User, body: NewChat) -> Response:
+        """A chat the visitor's browser runs on their own computer with gg-login, on their own CLI subscription.
+        It costs Corridor nothing but moderation, so no chat limit, budget or spend pause applies; it starts
+        `running` at once, since no worker queue is involved."""
+        harness = local.get(body.harness)
+        if harness is None:
+            return error_response(400, "unknown_harness")
+        model_id = harness.models.get(body.model)
+        if model_id is None:
+            return error_response(400, "unknown_model")
+        if not body.task.strip() or len(body.task) > MAX_TASK_CHARS:
+            return error_response(400, "invalid_task")
+        version = await session.scalar(
+            select(SkillVersion)
+            .join(Skill, Skill.id == SkillVersion.skill_id)
+            .where(Skill.id == body.skill_id, Skill.status == "listed", SkillVersion.status == "live")
+        )
+        if version is None:
+            return error_response(400, "unknown_skill")
+        attempt = await screen(session, user, body.task)
+        if isinstance(attempt, Response):
+            return attempt
+        attempt.allowed = True
+        now = datetime.now(UTC)
+        chat = Chat(
+            user_id=user.id,
+            skill_version_id=version.id,
+            harness=harness.id,
+            model=body.model,
+            model_id=model_id,
+            task=body.task,
+            billing="local",
+            mode=body.mode,
+            skill_side=secrets.choice(["a", "b"]) if body.mode == "test" else "a",
+            status="running",
+            started_at=now,
+            last_activity_at=now,
+        )
+        session.add(chat)
+        await session.commit()
+        return JSONResponse({"id": str(chat.id), "billing": chat.billing}, status_code=201)
+
     @r.post("/api/chats")
     async def create_chat(request: Request, body: NewChat) -> Response:
         async with sessionmaker() as session:
@@ -298,6 +361,8 @@ def router(
                 return error_response(401, "login_required")
             if user.consented_at is None:
                 return error_response(403, "consent_required")
+            if body.billing == "local":
+                return await create_local_chat(session, user, body)
             if body.billing not in ("corridor", "chatgpt") or (
                 body.billing == "chatgpt"
                 and (
@@ -455,9 +520,10 @@ def router(
             closed = _open_for_follow_up(chat, settings)
             if closed is not None:
                 return error_response(409, closed)
-            if await over_budget(session, settings, user):
+            is_local = chat.billing == "local"
+            if not is_local and await over_budget(session, settings, user):
                 return error_response(429, "daily_limit")
-            if await paused(session, settings):
+            if not is_local and await paused(session, settings):
                 return error_response(503, "paused")
 
             attempt = await screen(session, user, text)
@@ -471,9 +537,15 @@ def router(
             if chat is None or closed is not None:
                 await session.commit()  # keeps the attempt's verdict
                 return error_response(409, closed or "not_ready")
-            chat.turn += 1
-            chat.status = "running"
-            session.add(ChatFollowup(chat_id=chat.id, turn=chat.turn, text=text))
+            if is_local:
+                # the visitor's browser claims the turn and runs it on gg-login; the message is kept with the
+                # chat's others, already done, so no worker ever picks it up
+                await local_runs.start_follow_up(session, chat, text)
+                session.add(ChatFollowup(chat_id=chat.id, turn=chat.turn, text=text, status="done"))
+            else:
+                chat.turn += 1
+                chat.status = "running"
+                session.add(ChatFollowup(chat_id=chat.id, turn=chat.turn, text=text))
             await session.commit()
             return JSONResponse({"turn": chat.turn}, status_code=202)
 
@@ -601,6 +673,81 @@ def router(
             **NO_STORE,
         }
         return Response(data, media_type=media_type, headers=headers)
+
+    async def local_call(request: Request, chat_id: str, call) -> Response:
+        """Runs one step of a local chat's turn for its owner, turning a LocalRunError into its error response."""
+        parsed = _parse_id(chat_id)
+        async with sessionmaker() as session:
+            user = await current_user(request, session)
+            if user is None:
+                return error_response(401, "login_required")
+            if parsed is None:
+                return _not_found()
+            try:
+                return await call(session, parsed, user)
+            except local_runs.LocalRunError as e:
+                return error_response(e.status, e.code)
+
+    @r.post("/api/chats/{chat_id}/local/claim")
+    async def local_claim(request: Request, chat_id: str) -> Response:
+        """Hands the owner's browser the chat's current turn to run on gg-login, once."""
+
+        async def call(session: AsyncSession, parsed: uuid.UUID, user: User) -> Response:
+            spec = await local_runs.claim(session, parsed, user.id, local, chat_max_s=settings.chat_max_s)
+            return JSONResponse(spec, headers=NO_STORE)
+
+        return await local_call(request, chat_id, call)
+
+    @r.post("/api/chats/{chat_id}/local/{side}/lines")
+    async def local_lines(request: Request, chat_id: str, side: str, body: LocalLines) -> Response:
+        """A batch of one side's CLI output lines, as gg-login read them; an empty batch keeps the run alive."""
+
+        async def call(session: AsyncSession, parsed: uuid.UUID, user: User) -> Response:
+            stored = await local_runs.ingest(session, parsed, user.id, side, body.run_id, body.lines, local, streams)
+            return JSONResponse({"stored": stored})
+
+        return await local_call(request, chat_id, call)
+
+    @r.put("/api/chats/{chat_id}/local/{side}/files/{path:path}")
+    async def local_file(request: Request, chat_id: str, side: str, path: str, run_id: str) -> Response:
+        """One file a side made on the visitor's computer, as raw bytes."""
+        length = request.headers.get("content-length")
+        if length is not None and length.isdigit() and int(length) > local_runs.MAX_FILE_BYTES:
+            return error_response(413, "too_large")
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > local_runs.MAX_FILE_BYTES:
+                return error_response(413, "too_large")
+
+        async def call(session: AsyncSession, parsed: uuid.UUID, user: User) -> Response:
+            await local_runs.store_file(session, files, parsed, user.id, side, run_id, path, bytes(data), local)
+            return Response(status_code=204)
+
+        return await local_call(request, chat_id, call)
+
+    @r.post("/api/chats/{chat_id}/local/{side}/done")
+    async def local_done(request: Request, chat_id: str, side: str, body: LocalDone) -> Response:
+        """How one side's CLI ended. When it is the last side, the turn's outcome is saved."""
+
+        async def call(session: AsyncSession, parsed: uuid.UUID, user: User) -> Response:
+            finished = await local_runs.side_done(
+                session,
+                parsed,
+                user.id,
+                side,
+                body.run_id,
+                exit_code=body.exit_code,
+                error=body.error,
+                version=body.version,
+                message=body.message,
+                harnesses=local,
+                streams=streams,
+                files=files,
+            )
+            return JSONResponse({"turn_finished": finished})
+
+        return await local_call(request, chat_id, call)
 
     @r.get("/api/my/chats")
     async def my_chats(request: Request) -> Response:

@@ -47,6 +47,9 @@ class FakeHarness:
     def skill_dir(self, skill_name: str) -> str:
         return f"/home/agent/.fake/skills/{skill_name}"
 
+    def first_prompt(self, task: str, skill_name: str | None) -> str:
+        return task
+
     def first_turn_argv(self, task: str, skill_name: str | None, model_id: str) -> list[str]:
         prompt = f"/{skill_name} {task}" if skill_name else task
         return ["fake-cli", "--model", model_id, "--", prompt]

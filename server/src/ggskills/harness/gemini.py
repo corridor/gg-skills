@@ -25,13 +25,15 @@ class Gemini:
             f"--prompt={prompt}",
         ]
 
-    def first_turn_argv(self, task: str, skill_name: str | None, model_id: str) -> list[str]:
-        prompt = (
+    def first_prompt(self, task: str, skill_name: str | None) -> str:
+        return (
             f"Activate the {skill_name} skill before starting, then complete this task:\n\n{task}{QUIET_SKILL}"
             if skill_name
             else task
         )
-        return self._argv(prompt, model_id)
+
+    def first_turn_argv(self, task: str, skill_name: str | None, model_id: str) -> list[str]:
+        return self._argv(self.first_prompt(task, skill_name), model_id)
 
     def resume_argv(self, session_id: str, message: str, model_id: str) -> list[str]:
         return self._argv(message, model_id, f"--resume={session_id}")
