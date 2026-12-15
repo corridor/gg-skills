@@ -149,10 +149,12 @@ export function LocalSetup({ health, cli, cliLabel }: Props) {
   useEffect(() => {
     if (cli) setPicked(cli);
   }, [cli]);
-  const missing = !!(health && cli && !health.clis[cli]?.found);
-  const connected = !!health && !missing;
+  // gg-login is running but hasn't been told this site may use it: it asks in its own terminal
+  const unapproved = !!health && !health.allowed;
+  const missing = !!(health?.allowed && cli && !health.clis?.[cli]?.found);
+  const connected = !!health?.allowed && !missing;
   // a CLI reports e.g. "2.1.347 (Claude Code)": the number is enough next to its name
-  const version = cli && health?.clis[cli]?.version?.match(/\d+(\.\d+)+/)?.[0];
+  const version = cli && health?.clis?.[cli]?.version?.match(/\d+(\.\d+)+/)?.[0];
   const name = cliLabel ?? (cli ? INSTALL[cli].label : "");
 
   return (
@@ -179,7 +181,7 @@ export function LocalSetup({ health, cli, cliLabel }: Props) {
           <p>Chats use your own Claude Code or Codex subscription, on your computer.</p>
         </div>
         <p
-          className={`local-badge ${connected ? "ok" : missing ? "warn" : "wait"}`}
+          className={`local-badge ${connected ? "ok" : missing || unapproved ? "warn" : "wait"}`}
           role="status"
           aria-live="polite"
         >
@@ -188,7 +190,9 @@ export function LocalSetup({ health, cli, cliLabel }: Props) {
             ? `Connected${version ? ` · ${name} ${version}` : ""}`
             : missing
               ? `${name} not found`
-              : "Waiting for gg-login"}
+              : unapproved
+                ? "Allow this site in gg-login"
+                : "Waiting for gg-login"}
         </p>
       </header>
       {connected ? (
@@ -223,6 +227,12 @@ export function LocalSetup({ health, cli, cliLabel }: Props) {
           </Step>
           <Step n={2} title="Start gg-login and keep it running" hint="Needs Node.js 18+">
             <Terminal lines={[{ cmd: ggLoginCommand() }]} label="Copy the gg-login command" />
+            {unapproved && (
+              <p className="local-fine">
+                gg-login is running but hasn't allowed this site yet. Answer <code>y</code> in its terminal,
+                or restart it with the command above.
+              </p>
+            )}
           </Step>
           <Step n={3} title="Allow local network access if your browser asks">
             <p className="local-fine">

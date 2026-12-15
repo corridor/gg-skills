@@ -17,6 +17,9 @@ importers:
       fflate:
         specifier: 0.8.3
         version: 0.8.3
+      gg-login:
+        specifier: github:corridor/gg-login#v0.2.0
+        version: https://codeload.github.com/corridor/gg-login/tar.gz/4b42985c0d192ef7c3bc60f054da6392e5c3dad6
       hast-util-to-text:
         specifier: 4.0.5
         version: 4.0.5
@@ -1120,6 +1123,12 @@ packages:
     resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
+
+  gg-login@https://codeload.github.com/corridor/gg-login/tar.gz/4b42985c0d192ef7c3bc60f054da6392e5c3dad6:
+    resolution: {gitHosted: true, integrity: sha512-q7a/XX1MG2GN5uRNNnU68Sm/5l86LpF458s8AuGo4Ho+nVTF5Rc1pvUH4I5boj9XMr/IW0dQE0IEg3NJQs6SIw==, tarball: https://codeload.github.com/corridor/gg-login/tar.gz/4b42985c0d192ef7c3bc60f054da6392e5c3dad6}
+    version: 0.2.0
+    engines: {node: '>=18'}
+    hasBin: true
 
   graceful-fs@4.2.12:
     resolution: {integrity: sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw==}
@@ -2758,6 +2767,8 @@ snapshots:
 
   fsevents@2.3.3:
     optional: true
+
+  gg-login@https://codeload.github.com/corridor/gg-login/tar.gz/4b42985c0d192ef7c3bc60f054da6392e5c3dad6: {}
 
   graceful-fs@4.2.12: {}
 

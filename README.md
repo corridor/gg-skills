@@ -11,7 +11,7 @@ GG Skills finds out which agent skills actually help. A visitor picks a skill an
 - **A skill picker.** It has search, category filters, and a source link on every skill.
 - **A skill finder.** A visitor describes their task and an agent suggests the three skills that fit it best, each with a reason. The agent searches the catalog by meaning with a small local embedding model, so searching costs no tokens.
 - **A leaderboard.** It shows how often each skill's side wins, overall or per harness.
-- **Chats on your own computer.** With [gg-login](gg-login/README.md) running (`curl -fsSL https://ggskills.genguardx.ai/gg-login.mjs | node --input-type=module`), a visitor can pick **Runs on: Local**. The chat then runs on the Claude Code or Codex CLI they're already signed in to, on their own subscription. Answers, files, and votes still land on GG Skills like any other chat.
+- **Chats on your own computer.** With [gg-login](https://github.com/corridor/gg-login) running (`curl -fsSL https://ggskills.genguardx.ai/gg-login.mjs | node --input-type=module - --allow https://ggskills.genguardx.ai`), a visitor can pick **Runs on: Local**. The chat then runs on the Claude Code or Codex CLI they're already signed in to, on their own subscription. Answers, files, and votes still land on GG Skills like any other chat.
 - **Usage limits.** Visitors get a daily budget, priced per model, and see it only as a 0–100% meter on the Settings page. Admins have no limit and see exact tokens and cost, their own and the whole site's.
 
 ## How it works
@@ -38,7 +38,6 @@ flowchart LR
 | `server/` worker | Claims queued chats and runs both sides at once. It installs the skill on one side only and collects each side's files. |
 | `server/` gateway | The only way out of a sandbox. It swaps the short-lived chat token for the real provider key, meters every token, and enforces caps. |
 | `sandbox/` | The image both sides run in, with the agent CLIs pinned. See [sandbox/README.md](sandbox/README.md). |
-| `gg-login/` | The npm package a visitor runs on their own computer so chats use their own Claude Code or Codex CLI. See [Chats on your own computer](#chats-on-your-own-computer). |
 | Postgres | Users, skills, chats, events, votes, and token usage. Skill files are stored once per unique content (by SHA-256), so identical files across skills and versions cost nothing extra. |
 
 A chat's outcome is decided like this:
@@ -126,7 +125,7 @@ flowchart LR
     Bridge --> CLI[claude / codex, signed in by the visitor]
 ```
 
-1. The visitor starts gg-login and picks **Runs on: Local** in the composer. The page checks `http://127.0.0.1:5180/health` until gg-login answers.
+1. The visitor starts gg-login and picks **Runs on: Local** in the composer. The page checks `http://127.0.0.1:5180/health` until gg-login answers and says this site is allowed.
 2. A local chat (`billing = "local"`) starts `running` straight away. No worker or sandbox is involved, and no daily chat cap, budget, or spend pause applies, because Corridor pays only for moderation.
 3. The chat page claims the turn (`POST /api/chats/{id}/local/claim`). The claim returns, for each side, the CLI, model, and prompt, and for the skill side, the skill's files. A turn can be claimed once. A second claim, after a reload mid-turn, ends the turn as `interrupted`.
 4. gg-login makes a fresh workspace per side. It installs the skill as a project skill (`.claude/skills/<name>` or `.agents/skills/<name>`) and runs the CLI with its own sandbox: Claude Code with `acceptEdits` and its Bash sandbox, Codex with `workspace-write`. Both run without the visitor's own settings or MCP servers and without web access. gg-login rewrites the workspace path to `/workspace` in every output line.
@@ -139,7 +138,7 @@ How it differs from a server chat:
 - **Abandoned runs.** If the page stops reporting for `GGSKILLS_LOCAL_IDLE_S` (120 seconds by default), the worker ends the turn. Lines arrive constantly, and the page sends an empty batch every 30 seconds as a heartbeat.
 - **Codex models.** `GGSKILLS_LOCAL_CODEX_MODELS` lists the Codex models offered locally. Claude Code offers the same models as on the server.
 
-gg-login accepts requests only from GG Skills' own origins (`https://ggskills.genguardx.ai` and the local dev server; add more with `GG_LOGIN_ORIGINS`). It answers only on its own address, which blocks DNS rebinding, and it opts in to Chrome's Private Network Access. The site serves the one copy of gg-login at `/gg-login.mjs`: the web build copies `gg-login/bin/gg-login.mjs` into `web/dist`, and the dev server serves it the same way. Visitors start it with `curl -fsSL https://ggskills.genguardx.ai/gg-login.mjs | node --input-type=module`, which needs Node 18 or later. Once the npm package is published, `npx gg-login` works too. To try it from a checkout, run `node gg-login/bin/gg-login.mjs`. To publish a new version, bump `gg-login/package.json` and run `npm publish` in `gg-login/`.
+gg-login is its own project, [corridor/gg-login](https://github.com/corridor/gg-login), published to npm as `gg-login`; any app can use it. It answers only sites the visitor approved: the command GG Skills shows passes `--allow <this site>`, and any other site has to be approved in gg-login's terminal first. It answers only on its own address, which blocks DNS rebinding, and it opts in to Chrome's Private Network Access. `web/` depends on the `gg-login` package and uses its client (`gg-login/client`) to talk to it. The site serves the package's own `bin/gg-login.mjs` at `/gg-login.mjs`: the web build copies it into `web/dist`, and the dev server serves it the same way. Visitors start it with `curl -fsSL https://ggskills.genguardx.ai/gg-login.mjs | node --input-type=module - --allow https://ggskills.genguardx.ai`, which needs Node 18 or later. Until gg-login is on npm, this download is how everyone gets it, other apps included: `web/` installs it from its GitHub release tag (`github:corridor/gg-login#v0.2.0`), and the site serves that copy. Once it is on npm, switch the dependency to the npm version; `npx gg-login --allow https://ggskills.genguardx.ai` then works too. To change gg-login, change it in its own repository, publish a new version, and bump the dependency in `web/package.json`.
 
 ## Limits and admins
 

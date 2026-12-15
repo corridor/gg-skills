@@ -1,27 +1,24 @@
 /**
- * gg-login: the small program a visitor runs on their own computer (`npx gg-login`) so chats use the Claude Code
- * and Codex CLIs they are already signed in to, on their own subscription. It listens on 127.0.0.1 only.
+ * gg-login (its own package, github.com/corridor/gg-login): the small program a visitor runs on their own computer
+ * so chats use the Claude Code and Codex CLIs they are already signed in to, on their own subscription. It listens
+ * on 127.0.0.1 only and answers only sites the visitor approved.
  *
  * This page drives each turn: it claims the turn from GG Skills, hands each side's run to gg-login, forwards the
  * CLI's output lines to GG Skills as they come, then uploads the files the side made and reports how it ended.
  */
+import { createClient, type Exit, type Health } from "gg-login/client";
 import { ApiError, type Side } from "./api";
 
 export const GG_LOGIN_PORT = 5180;
-export const GG_LOGIN_URL = `http://127.0.0.1:${GG_LOGIN_PORT}`;
-/** How to start gg-login: downloaded from this site itself (once it is on npm, `npx gg-login` works too). */
+const gg = createClient({ url: `http://127.0.0.1:${GG_LOGIN_PORT}` });
+/** How to start gg-login for this site: downloaded from the site itself, already allowed to answer it. */
 export const ggLoginCommand = (origin = window.location.origin) =>
-  `curl -fsSL ${origin}/gg-login.mjs | node --input-type=module`;
+  `curl -fsSL ${origin}/gg-login.mjs | node --input-type=module - --allow ${origin}`;
 
 /** gg-login's CLI ids, by GG Skills harness id. */
 export const LOCAL_CLI: Record<string, "claude" | "codex"> = { "claude-code": "claude", codex: "codex" };
 
-export type BridgeHealth = {
-  ok: true;
-  name: "gg-login";
-  version: string;
-  clis: Record<"claude" | "codex", { found: boolean; version?: string }>;
-};
+export type BridgeHealth = Health;
 
 type RunSpec = {
   side: Side;
@@ -33,25 +30,10 @@ type RunSpec = {
   skill?: { name: string; files: Record<string, string> } | null;
 };
 type Claim = { run_id: string; turn: number; timeout_s: number; runs: RunSpec[] };
-type Exit = {
-  type: "exit";
-  exit_code: number | null;
-  error: string | null;
-  version?: string;
-  message?: string;
-};
 
-/** gg-login's status, or null when it isn't running (or this browser can't reach it). */
-export async function checkBridge(signal?: AbortSignal): Promise<BridgeHealth | null> {
-  try {
-    const res = await fetch(`${GG_LOGIN_URL}/health`, { signal, cache: "no-store" });
-    if (!res.ok) return null;
-    const body = (await res.json()) as Partial<BridgeHealth>;
-    return body.ok && body.name === "gg-login" ? (body as BridgeHealth) : null;
-  } catch {
-    return null;
-  }
-}
+/** gg-login's status, or null when it isn't running (or this browser can't reach it). Until the visitor approves
+ * this site, it answers with `allowed: false` and asks them in its terminal. */
+export const checkBridge = (signal?: AbortSignal): Promise<BridgeHealth | null> => gg.health(signal);
 
 async function api<T>(path: string, init: RequestInit): Promise<T> {
   const res = await fetch(path, { credentials: "same-origin", ...init });
@@ -97,41 +79,22 @@ async function runSide(chatId: string, claim: Claim, spec: RunSpec, signal: Abor
     if (pending.length || Date.now() - lastSent >= HEARTBEAT_MS) void send().catch(() => {});
   }, FLUSH_MS);
 
-  let exit: Exit = { type: "exit", exit_code: null, error: "failed", message: "Lost contact with gg-login." };
+  let exit: Exit;
   try {
-    const res = await fetch(`${GG_LOGIN_URL}/run`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...spec, timeout_s: claim.timeout_s }),
-      signal,
-    });
-    if (!res.ok || !res.body) throw new Error(`gg-login answered ${res.status}`);
-    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += value;
-      let nl = buffer.indexOf("\n");
-      while (nl >= 0) {
-        const raw = buffer.slice(0, nl);
-        buffer = buffer.slice(nl + 1);
-        nl = buffer.indexOf("\n");
-        if (!raw.trim()) continue;
-        const msg = JSON.parse(raw) as { type: string; line?: string };
-        if (msg.type === "line" && typeof msg.line === "string") {
-          pending.push(msg.line);
+    exit = await gg.run(
+      { ...spec, timeout_s: claim.timeout_s },
+      {
+        signal,
+        onLine: (line) => {
+          pending.push(line);
           if (pending.length >= MAX_BATCH) void send().catch(() => {});
-        } else if (msg.type === "exit") {
-          exit = msg as unknown as Exit;
-        }
-      }
-    }
-  } catch {
-    if (signal.aborted) return; // the chat was stopped or the page left: nothing more to report
+        },
+      },
+    );
   } finally {
     clearInterval(timer);
   }
+  if (exit.error === "stopped" && signal.aborted) return; // the chat was stopped or the page left: nothing to report
   try {
     await send();
     await uploadFiles(chatId, run_id, spec);
@@ -156,16 +119,9 @@ async function runSide(chatId: string, claim: Claim, spec: RunSpec, signal: Abor
 }
 
 async function uploadFiles(chatId: string, runId: string, spec: RunSpec) {
-  const q = `workspace=${encodeURIComponent(spec.workspace)}`;
-  const listed = await fetch(`${GG_LOGIN_URL}/files?${q}`, { cache: "no-store" });
-  if (!listed.ok) return;
-  const { files } = (await listed.json()) as { files: { path: string; size: number }[] };
-  for (const f of files) {
-    const res = await fetch(`${GG_LOGIN_URL}/file?${q}&path=${encodeURIComponent(f.path)}`, {
-      cache: "no-store",
-    });
-    if (!res.ok) continue;
-    const data = await res.blob();
+  for (const f of await gg.files(spec.workspace)) {
+    const data = await gg.file(spec.workspace, f.path);
+    if (!data) continue;
     const path = f.path.split("/").map(encodeURIComponent).join("/");
     try {
       await api(`${base(chatId)}/${spec.side}/files/${path}?run_id=${encodeURIComponent(runId)}`, {

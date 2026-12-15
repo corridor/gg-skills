@@ -156,7 +156,7 @@ export function ChatPage() {
     localTurn !== null && localStarted !== `${id}:${localTurn}` && !isLocalTurnActive(id);
   const bridge = useBridge(waitingForBridge);
   useEffect(() => {
-    if (localTurn === null || !bridge || !localCli || !bridge.clis[localCli]?.found) return;
+    if (localTurn === null || !bridge?.allowed || !localCli || !bridge.clis?.[localCli]?.found) return;
     setLocalStarted(`${id}:${localTurn}`);
     startLocalTurn(id, localTurn).catch((e) => {
       // 409: the turn was already cut off or is over; the chat says how it ended

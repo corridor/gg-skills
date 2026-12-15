@@ -168,7 +168,7 @@ export function Composer({
   const chosenModel = harness ? (harness.models.find((m) => m === model) ?? harness.models[0]) : undefined;
   const cli = harness ? LOCAL_CLI[harness.id] : undefined;
   // a chat on your computer can start once gg-login answers and has the chosen harness's CLI
-  const localReady = !local || (!!bridge && !!cli && bridge.clis[cli]?.found);
+  const localReady = !local || (!!bridge?.allowed && !!cli && !!bridge.clis?.[cli]?.found);
   const showChatGPT =
     !local && options.siwc_enabled && harness?.id === "codex" && chatgptConnected !== undefined;
   const usingPlan = !!chatgptConnected && preferChatGPT;

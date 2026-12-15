@@ -256,7 +256,8 @@ describe("running on your own computer", () => {
   const health = {
     ok: true,
     name: "gg-login",
-    version: "0.1.0",
+    version: "0.2.0",
+    allowed: true,
     clis: { claude: { found: true, version: "2.1.345" }, codex: { found: false } },
   };
   afterEach(() => {
@@ -286,7 +287,9 @@ describe("running on your own computer", () => {
     const onSubmit = vi.fn();
     render(<Composer options={withLocal} onSubmit={onSubmit} busy={false} initialSkill={skills[0]} />);
     await pickWhere("Local");
-    expect(screen.getByText(/gg-login\.mjs \| node --input-type=module/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/gg-login\.mjs \| node --input-type=module - --allow http:\/\/localhost/),
+    ).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("Waiting for gg-login");
     // the chosen harness picks which CLI's install commands show
     expect(screen.getByText("npm install -g @anthropic-ai/claude-code")).toBeInTheDocument();
@@ -307,6 +310,24 @@ describe("running on your own computer", () => {
       billing: "local",
     });
     expect(localStorage.getItem("ggskills.where")).toBe("local");
+  });
+
+  test("asks the visitor to allow this site in gg-login", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ ok: true, name: "gg-login", version: "0.2.0", allowed: false }), {
+            status: 200,
+          }),
+      ),
+    );
+    render(<Composer options={withLocal} onSubmit={() => {}} busy={false} initialSkill={skills[0]} />);
+    await pickWhere("Local");
+    expect(await screen.findByText("Allow this site in gg-login")).toBeInTheDocument();
+    expect(screen.getByText(/hasn't allowed this site yet/)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Prompt"), "Build X");
+    expect(screen.getByRole("button", { name: "Start →" })).toBeDisabled();
   });
 
   test("says when gg-login can't find the chosen CLI", async () => {
