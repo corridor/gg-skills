@@ -39,7 +39,7 @@ export function LeaderboardPage() {
   return (
     <div className="board">
       <div className="board-head">
-        <h1>Leaderboard</h1>
+        <h1>Skill ratings</h1>
         <p>How often a skill beats the same agent with no skill, in blind votes.</p>
       </div>
 
@@ -73,7 +73,8 @@ export function LeaderboardPage() {
         <>
           {board.ranked.length === 0 ? (
             <p className="muted">
-              No skill has 20 votes yet. Start a chat to get things going. <Link to="/">Start a chat</Link>
+              No skill has 20 votes yet. Start a chat to get things going.{" "}
+              <Link to="/test">Start a chat</Link>
             </p>
           ) : (
             <div className="board-scroll">

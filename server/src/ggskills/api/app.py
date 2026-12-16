@@ -5,7 +5,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
-from ggskills.api import auth, catalog, chats, finder, siwc
+from ggskills.api import auth, catalog, chats, finder, game, siwc
 from ggskills.api.auth import GitHubOAuth, Sessionmaker
 from ggskills.chats.files import FileStore
 from ggskills.config import Settings
@@ -55,6 +55,7 @@ def create_app(
     app.include_router(
         catalog.router(sessionmaker, registry, siwc_enabled=settings.siwc_enabled, local_harnesses=local)
     )
+    app.include_router(game.router(sessionmaker))
     app.include_router(finder.router(settings, sessionmaker, skill_finder))
     app.include_router(chats.router(settings, sessionmaker, moderator, files, registry, local))
     return app

@@ -17,7 +17,7 @@ export function LibraryPage({ search = apiSearch, loadCategories = apiCategories
       <SkillLibrary
         search={search}
         loadCategories={loadCategories}
-        onPick={(skill) => navigate("/", { state: { skill } })}
+        onPick={(skill) => navigate("/test", { state: { skill } })}
       />
     </div>
   );

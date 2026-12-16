@@ -4,6 +4,8 @@ import { type ChatSummary, getMe, getMyChats, logout, type Me } from "./api";
 import { ChatGPTWelcome } from "./components/ChatGPTConnect";
 import { Sidebar } from "./components/Sidebar";
 import { ChatPage } from "./pages/ChatPage";
+import { GameLeaderboardPage } from "./pages/GameLeaderboardPage";
+import { HomePage } from "./pages/GamePage";
 import { LeaderboardPage } from "./pages/LeaderboardPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -81,7 +83,7 @@ function Shell() {
         <Link to="/" className="brand">
           GG Skills
         </Link>
-        <Link to="/" className="icon-btn" aria-label="New chat">
+        <Link to="/test" className="icon-btn" aria-label="Test a skill">
           <svg
             width="20"
             height="20"
@@ -123,10 +125,12 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route element={<Shell />}>
-          <Route index element={<StartPage />} />
+          <Route index element={<HomePage />} />
+          <Route path="test" element={<StartPage />} />
           <Route path="c/:id" element={<ChatPage />} />
           <Route path="library" element={<LibraryPage />} />
-          <Route path="leaderboard" element={<LeaderboardPage />} />
+          <Route path="leaderboard" element={<GameLeaderboardPage />} />
+          <Route path="ratings" element={<LeaderboardPage />} />
           <Route path="settings" element={<SettingsPage />} />
         </Route>
       </Routes>

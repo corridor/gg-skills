@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ggskills import billing
 from ggskills.config import Settings
 from ggskills.db.models import User
+from ggskills.game.store import join_player
 from ggskills.siwc.store import is_connected
 
 log = logging.getLogger(__name__)
@@ -30,6 +31,8 @@ Sessionmaker = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
 SESSION_USER = "uid"
 SESSION_STATE = "oauth_state"
+# the browser's player in the daily game, until it signs in
+SESSION_PLAYER = "player"
 DEV_ACCOUNT_AGE = timedelta(days=400)
 LOCAL_TESTER = "local-tester"
 
@@ -201,6 +204,18 @@ def _spend_json(spend: billing.Spend) -> dict[str, Any]:
     }
 
 
+async def _join_player(request: Request, session: AsyncSession, user: User) -> None:
+    """Gives the user what this browser played in the daily game before signing in. Runs before _sign_in."""
+    raw = request.session.get(SESSION_PLAYER)
+    try:
+        player_id = uuid.UUID(raw) if isinstance(raw, str) else None
+    except ValueError:
+        player_id = None
+    if player_id is not None:
+        await join_player(session, player_id, user.id)
+        await session.refresh(user)
+
+
 def _sign_in(request: Request, user: User) -> None:
     request.session.clear()  # a fresh session on sign-in
     request.session[SESSION_USER] = str(user.id)
@@ -233,6 +248,7 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
                     datetime.now(UTC) - DEV_ACCOUNT_AGE,
                     admin_login=True,
                 )
+                await _join_player(request, session, user)
                 await session.commit()
             _sign_in(request, user)
             return RedirectResponse(settings.public_url, status_code=302)
@@ -256,6 +272,7 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
             email = admin_email(gh.emails, settings.admin_email_domain)
             listed = gh.login.casefold() in {a.casefold() for a in settings.admin_github_logins}
             user = await _upsert_user(session, gh.id, gh.login, gh.created_at, email, admin_login=listed)
+            await _join_player(request, session, user)
             await session.commit()
         _sign_in(request, user)
         return RedirectResponse(settings.public_url, status_code=302)
@@ -274,6 +291,7 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
                 user = await _upsert_user(
                     session, _dev_github_id(body.login), body.login, datetime.now(UTC) - DEV_ACCOUNT_AGE, email
                 )
+                await _join_player(request, session, user)
                 await session.commit()
                 me = await me_json(settings, session, user)
             _sign_in(request, user)

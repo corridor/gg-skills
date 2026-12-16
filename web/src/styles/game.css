@@ -1,0 +1,789 @@
+/* Imposter, the daily game: white cards on off-white, black type and one yellow, in light and dark alike. While it is
+ * on screen it re-points the shared tokens, so the menu around it matches. */
+body:has(.game) {
+  background: #faf9f5;
+}
+.shell:has(.game) {
+  color-scheme: light;
+  --yellow: #ffd633;
+  --yellow-soft: #fff6d1;
+  --yellow-deep: #e0b400;
+
+  --surface-lowest: #ffffff;
+  --surface-low: #faf9f5;
+  --surface-medium: #f2f0e9;
+  --surface-high: #e9e6dc;
+  --surface-contrast: #17160f;
+  --surface-selected: #fff1b3;
+  --surface-hover: rgb(40 35 10 / 5%);
+  --surface-pressed: rgb(40 35 10 / 9%);
+  --text-high: #17160f;
+  --text-medium: #57544a;
+  --text-low: #716d61;
+  --text-contrast: #ffffff;
+  --icon-low: #716d61;
+  --icon-medium: #57544a;
+  --icon-high: #17160f;
+  --outline-lowest: #efece3;
+  --outline-low: #e6e2d6;
+  --outline-medium: #d8d3c4;
+  --outline-high: #b5b0a0;
+  --primary-base: #17160f;
+  --primary-high: #57544a;
+
+  background: var(--surface-low);
+  color: var(--text-high);
+}
+
+.content:has(> .game:not(.game-intro)) {
+  justify-content: flex-start;
+}
+.game {
+  width: 100%;
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  font-size: 16px;
+  line-height: 1.45;
+}
+.game p {
+  margin: 0;
+}
+.game h1,
+.game h2 {
+  margin: 0;
+  font-family: var(--font-family-display);
+  font-weight: 400;
+  line-height: 1.08;
+  letter-spacing: -0.3px;
+  text-wrap: balance;
+}
+.game h2 {
+  outline: 0;
+}
+.game-note,
+.game-next,
+.game-signin {
+  text-align: center;
+  font-size: 14px;
+  color: var(--text-medium);
+}
+.game-next b {
+  color: var(--text-high);
+  font-variant-numeric: tabular-nums;
+}
+
+.game-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 54px;
+  padding: 0 24px;
+  border: 1px solid var(--yellow);
+  border-radius: 27px;
+  background: var(--yellow);
+  color: var(--text-high);
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    transform 0.12s,
+    background 0.12s;
+}
+.game-btn:hover {
+  background: #ffcd0f;
+  color: var(--text-high);
+}
+.game-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.game-btn:disabled {
+  border-color: transparent;
+  background: var(--surface-high);
+  color: var(--text-low);
+  cursor: default;
+}
+.game-btn-plain {
+  border-color: var(--outline-medium);
+  background: var(--surface-lowest);
+}
+.game-btn-plain:hover {
+  background: var(--surface-medium);
+}
+
+/* Faces */
+.face {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  overflow: visible;
+}
+.face-head {
+  fill: var(--surface-lowest);
+  stroke: var(--text-high);
+  stroke-width: 1.8;
+}
+.face-ai .face-head {
+  fill: var(--yellow);
+}
+.face-eyes {
+  fill: var(--text-high);
+}
+.face-mouth {
+  fill: none;
+  stroke: var(--text-high);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.crew {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+.crew .face {
+  width: clamp(44px, 13vw, 60px);
+  height: auto;
+}
+
+.star {
+  width: 22px;
+  height: 22px;
+}
+.star path {
+  fill: var(--surface-high);
+}
+.star.on path {
+  fill: var(--yellow);
+  stroke: var(--yellow-deep);
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+.stars {
+  display: inline-flex;
+  gap: 2px;
+}
+.flame {
+  vertical-align: -2px;
+  fill: var(--yellow-deep);
+}
+
+/* The start */
+.game-intro {
+  align-items: center;
+  text-align: center;
+  gap: 20px;
+  padding-block: 24px;
+}
+.game-intro h1 {
+  margin-top: 6px;
+  font-size: clamp(56px, 17vw, 80px);
+  line-height: 1;
+}
+.game-intro > p:not(.game-streak) {
+  max-width: 18em;
+  font-size: 18px;
+  color: var(--text-medium);
+}
+.game-intro .game-btn {
+  max-width: 340px;
+}
+.game-go {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+}
+.game-streak {
+  font-weight: 600;
+}
+
+/* The day's rounds, as five tiles */
+.game-path {
+  align-self: stretch;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+.game-path li {
+  text-align: center;
+}
+.game-path button {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.stop {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin-inline: auto;
+  border: 1.5px solid var(--outline-medium);
+  border-radius: 16px;
+  background: var(--surface-lowest);
+  color: var(--text-low);
+  font-size: 18px;
+  font-weight: 600;
+}
+.next .stop {
+  border-color: var(--text-high);
+  color: var(--text-high);
+}
+.done .stop {
+  border-color: var(--yellow);
+  background: var(--yellow);
+  color: var(--text-high);
+}
+.stop-name {
+  display: block;
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 16px;
+  color: var(--text-medium);
+}
+.game-path .star {
+  width: 14px;
+  height: 14px;
+}
+
+/* A round */
+.game-head {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.game-pips {
+  flex: 1;
+  display: flex;
+  gap: 5px;
+}
+.game-pips i {
+  flex: 1;
+  max-width: 28px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-high);
+}
+.game-pips .done {
+  background: var(--yellow);
+}
+.game-pips .now {
+  background: var(--text-high);
+}
+.tries {
+  display: inline-flex;
+  gap: 6px;
+}
+.tries i {
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid var(--text-high);
+  border-radius: 50%;
+  background: var(--text-high);
+  transition: background 0.3s;
+}
+.tries .used {
+  border-color: var(--outline-high);
+  background: transparent;
+}
+.game-clock {
+  min-width: 2.5em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.game-question {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.game-question h1 {
+  font-size: clamp(26px, 7vw, 40px);
+  text-wrap: pretty;
+}
+.game-question p {
+  font-size: 14px;
+  color: var(--text-medium);
+}
+.game-chip {
+  margin-right: 4px;
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: var(--yellow-soft);
+  color: var(--text-high);
+  font-weight: 600;
+}
+.game-answers {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.game-answer {
+  display: block;
+  width: 100%;
+  padding: 14px 18px;
+  border: 1.5px solid var(--outline-low);
+  border-radius: 22px;
+  background: var(--surface-lowest);
+  color: var(--text-high);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+button.game-answer {
+  cursor: pointer;
+  transition:
+    transform 0.15s,
+    border-color 0.15s,
+    background 0.15s;
+}
+@media (hover: hover) {
+  button.game-answer:hover {
+    border-color: var(--outline-high);
+  }
+}
+button.game-answer:active {
+  transform: scale(0.985);
+}
+button.game-answer[aria-pressed="true"] {
+  border-color: var(--yellow-deep);
+  background: var(--yellow-soft);
+}
+.game-answer.is-person {
+  border-color: transparent;
+  background: var(--surface-medium);
+  color: var(--text-medium);
+}
+.game-answer.is-ai {
+  border-color: var(--yellow);
+  background: var(--yellow);
+}
+.game .game-by {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-high);
+  white-space: normal;
+}
+.game-by a {
+  color: inherit;
+}
+.game-by .game-license {
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--text-medium);
+}
+.game-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  margin-top: auto;
+  padding: 14px 0 calc(16px + env(safe-area-inset-bottom));
+  background: linear-gradient(rgb(250 249 245 / 0%), var(--surface-low) 16px);
+  text-align: center;
+}
+.game-bar p {
+  margin-bottom: 10px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* How a round ended */
+.game-verdict,
+.game-score {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px;
+  border: 1.5px solid var(--outline-low);
+  border-radius: 26px;
+  background: var(--surface-lowest);
+}
+.game-verdict {
+  font-size: 15px;
+}
+.game-verdict a {
+  color: inherit;
+  font-weight: 600;
+}
+.game-verdict-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.game-verdict h2 {
+  font-size: clamp(30px, 8vw, 38px);
+}
+.game-verdict .star {
+  width: 28px;
+  height: 28px;
+}
+.game-verdict summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+.game-verdict blockquote {
+  margin: 10px 0 0;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: var(--surface-low);
+  white-space: pre-line;
+}
+
+/* The day's score */
+.game-score {
+  align-items: center;
+  gap: 8px;
+  padding-top: 24px;
+  text-align: center;
+}
+.game-kicker {
+  font-size: 14px;
+  color: var(--text-medium);
+}
+.game-score h1 {
+  font-size: clamp(34px, 9vw, 44px);
+}
+.game-total {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--font-family-display);
+}
+.game-total b {
+  font-size: 96px;
+  font-weight: 400;
+  line-height: 1;
+}
+.game-total span {
+  font-size: 30px;
+  color: var(--text-medium);
+}
+.game-total .star {
+  align-self: center;
+  width: 40px;
+  height: 40px;
+}
+.game-stats {
+  align-self: stretch;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 8px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--outline-low);
+}
+.game-stats dt {
+  font-size: 13px;
+  color: var(--text-medium);
+}
+.game-stats dd {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 28px;
+  white-space: nowrap;
+}
+.game-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.game-actions .game-btn {
+  padding: 0 10px;
+}
+
+/* The leaderboard */
+.game-board .game-question h1 {
+  font-size: clamp(38px, 10vw, 48px);
+}
+.game-board .appearance-toggle {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-self: stretch;
+  padding: 4px;
+  border-radius: 24px;
+}
+.game-board .appearance-btn {
+  min-height: 42px;
+  border-radius: 20px;
+  font-size: 15px;
+}
+.game-rows {
+  margin: 0;
+  padding: 4px 18px;
+  border: 1.5px solid var(--outline-low);
+  border-radius: 26px;
+  background: var(--surface-lowest);
+  list-style: none;
+}
+.game-rows li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  padding-block: 10px;
+}
+.game-rows li + li {
+  border-top: 1px solid var(--outline-lowest);
+}
+.game-rank {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  font-weight: 600;
+  color: var(--text-medium);
+}
+.game-rows li:nth-child(1) .game-rank {
+  background: var(--yellow);
+  color: var(--text-high);
+}
+.game-rows .you .game-player {
+  font-weight: 700;
+}
+.game-rows .you small {
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 99px;
+  background: var(--yellow-soft);
+  color: var(--text-high);
+}
+.game-player {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.game-player small {
+  font-size: 12px;
+  font-weight: 500;
+}
+.game-row-streak {
+  display: block;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-medium);
+}
+.round-dots {
+  display: inline-flex;
+  gap: 3px;
+  margin-right: 8px;
+}
+.round-dots i {
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--yellow-deep);
+  border-radius: 3px;
+  background: var(--yellow);
+}
+.round-dots .dot-2 {
+  background: linear-gradient(to top, var(--yellow) 66%, transparent 66%);
+}
+.round-dots .dot-1 {
+  background: linear-gradient(to top, var(--yellow) 33%, transparent 33%);
+}
+.round-dots .dot-0 {
+  border-color: var(--outline-high);
+  background: transparent;
+}
+.game-row-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 17px;
+  font-weight: 600;
+}
+.game-row-stars .star {
+  width: 18px;
+  height: 18px;
+}
+.game-time {
+  min-width: 2.8em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.game-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-block: 28px;
+  text-align: center;
+}
+
+/* Phones and small tablets: the round takes over the top bar, and what to press is at the bottom */
+@media (max-width: 899px) {
+  .content:has(> .game) {
+    min-height: calc(100dvh - var(--mobile-bar));
+    padding: 0 max(14px, env(safe-area-inset-right)) 0 max(14px, env(safe-area-inset-left));
+  }
+  .game {
+    flex: 1;
+    gap: 14px;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
+  }
+  .game:has(.game-bar) {
+    padding-bottom: 0;
+  }
+  .game button,
+  .game a {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .game-intro {
+    gap: 18px;
+    padding-top: 8px;
+  }
+  .game-intro .crew,
+  .game-intro .game-go {
+    margin-top: auto;
+  }
+  .game-intro .game-btn {
+    max-width: none;
+  }
+  .shell:has(.game-head) .mobile-bar .brand,
+  .shell:has(.game-head) .mobile-bar .brand + .icon-btn {
+    visibility: hidden;
+  }
+  .game-head {
+    position: fixed;
+    top: 0;
+    right: max(16px, env(safe-area-inset-right));
+    left: 56px;
+    z-index: 21;
+    height: var(--mobile-bar);
+  }
+  .game-answers {
+    gap: 8px;
+  }
+  .game-answer {
+    padding: 11px 15px;
+    border-radius: 20px;
+    line-height: 1.38;
+  }
+  .game .game-by {
+    margin-top: 8px;
+  }
+  .game-rows {
+    padding-inline: 14px;
+  }
+}
+
+/* Motion: quick and small, and only to show that something happened */
+@media (prefers-reduced-motion: no-preference) {
+  .crew .face {
+    animation: game-rise 0.5s cubic-bezier(0.2, 0.8, 0.3, 1) backwards;
+  }
+  .crew .face:nth-child(2) {
+    animation-delay: 0.06s;
+  }
+  .crew .face:nth-child(3) {
+    animation-delay: 0.12s;
+  }
+  .crew .face:nth-child(4) {
+    animation-delay: 0.18s;
+  }
+  .crew .face:nth-child(5) {
+    animation-delay: 0.24s;
+  }
+  .crew .face-ai .face-eyes {
+    transform-origin: 16px 13px;
+    animation: game-look 5s 1s infinite;
+  }
+  .game-question,
+  .game-answers li,
+  .game-verdict,
+  .game-score {
+    animation: game-rise 0.4s cubic-bezier(0.2, 0.8, 0.3, 1) backwards;
+  }
+  .game-answers li:nth-child(1) {
+    animation-delay: 0.05s;
+  }
+  .game-answers li:nth-child(2) {
+    animation-delay: 0.1s;
+  }
+  .game-answers li:nth-child(3) {
+    animation-delay: 0.15s;
+  }
+  .game-answers li:nth-child(4) {
+    animation-delay: 0.2s;
+  }
+  .game-answers li:nth-child(5) {
+    animation-delay: 0.25s;
+  }
+  .turning {
+    animation: game-flip 0.45s cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+  .turning .face {
+    animation: game-pop 0.4s 0.25s cubic-bezier(0.3, 1.7, 0.5, 1) backwards;
+  }
+  .game-verdict .star.on,
+  .game-total .star {
+    animation: game-pop 0.4s 0.3s cubic-bezier(0.3, 1.7, 0.5, 1) backwards;
+  }
+  .game-verdict .star.on:nth-child(2) {
+    animation-delay: 0.45s;
+  }
+  .game-verdict .star.on:nth-child(3) {
+    animation-delay: 0.6s;
+  }
+}
+@keyframes game-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+@keyframes game-flip {
+  from {
+    transform: perspective(800px) rotateX(-88deg);
+  }
+}
+@keyframes game-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.3);
+  }
+}
+@keyframes game-look {
+  0%,
+  40%,
+  100% {
+    transform: none;
+  }
+  45%,
+  60% {
+    transform: translateX(-3px);
+  }
+  65%,
+  80% {
+    transform: translateX(3px);
+  }
+}

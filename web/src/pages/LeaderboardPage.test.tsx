@@ -73,7 +73,7 @@ describe("LeaderboardPage", () => {
     expect(
       await screen.findByText("No skill has 20 votes yet. Start a chat to get things going."),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Start a chat" })).toHaveAttribute("href", "/");
+    expect(screen.getByRole("link", { name: "Start a chat" })).toHaveAttribute("href", "/test");
     expect(screen.getByText("Not enough votes yet")).toBeInTheDocument();
     expect(screen.getByText("15 more votes needed")).toBeInTheDocument();
   });

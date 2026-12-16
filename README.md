@@ -4,6 +4,7 @@ GG Skills finds out which agent skills actually help. A visitor picks a skill an
 
 ## What's in it
 
+- **Imposter, a daily game, on the front page.** Five rounds a day, each from its own category: four people and one AI answer the same tech question, and the player gets three tries to find the AI. The AI's answer is written with a skill, a different one each round, for some players and without it for others, so how often each is caught shows whether the skill works. It has streaks and a daily leaderboard: most stars (fewest tries) first, then the fastest time.
 - **Blind side-by-side chats.** Claude Code, Codex, and Gemini CLI run in sandboxes with no internet access. Their output streams live into two answer columns as text, tool calls, and file changes. The skill's name is masked until the vote so it can't give the answer away.
 - **Follow-ups.** After the first answers, the visitor can send more messages, and both sides get them, for up to `GGSKILLS_MAX_TURNS` turns.
 - **A file canvas for nearly any file the agents make.** It shows code with syntax highlighting, rendered HTML, Markdown, and SVG pages. It also shows PDF, Word, Excel, CSV, PowerPoint, Jupyter notebooks, images, audio, video, zip archives, and fonts. Other files show as text, or as a hex dump if they aren't text.
@@ -33,7 +34,7 @@ flowchart LR
 
 | Part | What it does |
 |---|---|
-| `web/` | React app: start page, chat view, file canvas, leaderboard, settings. |
+| `web/` | React app: daily game, start page, chat view, file canvas, leaderboard, settings. |
 | `server/` API | Sign-in, the catalog, chats, votes, the live event stream, and file previews. |
 | `server/` worker | Claims queued chats and runs both sides at once. It installs the skill on one side only and collects each side's files. |
 | `server/` gateway | The only way out of a sandbox. It swaps the short-lived chat token for the real provider key, meters every token, and enforces caps. |
@@ -104,6 +105,22 @@ On an Intel Mac the embedding runtime isn't available, so run `embed` in the API
 - **What it needs:** a GitHub token in `GH_TOKEN` or a `gh` login. Because of GitHub's rate limits it takes hours, and you can stop it whenever you have enough. Run it again later and it skips repos that haven't changed.
 - **When skills appear:** a skill goes live right away unless the runnable check flags it, for example because it needs an MCP server or an API key. Flagged skills wait for `ggskills catalog approve owner/repo/skill`.
 - **Removing a skill:** set its `status` to `rejected`. A later import won't list it again.
+
+## Daily game
+
+Puzzles live only in Postgres. Never commit them: this repository is public, and they hold the answers.
+
+```sh
+cd server
+uv run --env-file ../.env ggskills game add days.json --start 2026-12-17  # or - to read standard input
+uv run --env-file ../.env ggskills game list
+uv run --env-file ../.env ggskills game remove 12                            # only before its day
+uv run --env-file ../.env ggskills game results                              # first-try finds, per skill
+```
+
+- **The file** is a JSON list of days. A day is a list of five rounds with the fields of `NewPuzzle` in `server/src/ggskills/game/store.py`, each with its own skill and category. Each day takes the next free date.
+- **Days** change at 00:00 UTC. When games run out, the last one stays up.
+- **The leaderboard** lists signed-in players by their GitHub name. Anyone can play without signing in.
 
 ## Skill finder
 

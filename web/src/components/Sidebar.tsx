@@ -57,17 +57,36 @@ export function Sidebar({ me, chats, onSignOut, onDisconnect, open = false }: Pr
         <NavLink to="/" end className="nav-link">
           {icon(
             <>
+              <path d="M12 8V4" />
+              <rect x="4" y="8" width="16" height="12" rx="4" />
+              <path d="M9 13v1M15 13v1" />
+            </>,
+          )}
+          Play
+        </NavLink>
+        <NavLink to="/leaderboard" className="nav-link">
+          {icon(
+            <>
+              <path d="M7 4h10v6a5 5 0 0 1-10 0z" />
+              <path d="M7 6H4a3 3 0 0 0 3 4M17 6h3a3 3 0 0 1-3 4M12 15v5M8 20h8" />
+            </>,
+          )}
+          Leaderboard
+        </NavLink>
+        <NavLink to="/test" className="nav-link">
+          {icon(
+            <>
               <path d="M12 5v14" />
               <path d="M5 12h14" />
             </>,
           )}
-          New chat
+          Test a skill
         </NavLink>
         <NavLink to="/library" className="nav-link">
           {icon(<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />)}
           Library
         </NavLink>
-        <NavLink to="/leaderboard" className="nav-link">
+        <NavLink to="/ratings" className="nav-link">
           {icon(
             <>
               <path d="M4 20V10" />
@@ -76,7 +95,7 @@ export function Sidebar({ me, chats, onSignOut, onDisconnect, open = false }: Pr
               <path d="M22 20H2" />
             </>,
           )}
-          Leaderboard
+          Skill ratings
         </NavLink>
         {me && (
           <NavLink to="/settings" className="nav-link">

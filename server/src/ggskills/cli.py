@@ -1,7 +1,9 @@
 import asyncio
 import json
 import logging
+import sys
 import uuid
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -14,7 +16,7 @@ from ggskills.catalog.discover import discover_repos
 from ggskills.catalog.github import GitHub, get_token
 from ggskills.catalog.importer import backfill_categories, go_live, import_repos
 from ggskills.config import Settings
-from ggskills.db.models import Chat, Skill, SkillVersion
+from ggskills.db.models import Chat, GamePuzzle, Skill, SkillVersion
 from ggskills.db.session import make_engine, make_sessionmaker
 
 app = typer.Typer(no_args_is_help=True)
@@ -24,6 +26,8 @@ sandbox = typer.Typer(no_args_is_help=True, help="Sandbox commands.")
 app.add_typer(sandbox, name="sandbox")
 chat = typer.Typer(no_args_is_help=True, help="Chat admin commands.")
 app.add_typer(chat, name="chat")
+game = typer.Typer(no_args_is_help=True, help="Daily game (Imposter) commands.")
+app.add_typer(game, name="game")
 
 SEED_PATH = Path(__file__).resolve().parents[3] / "data" / "seed-skills.json"
 
@@ -142,6 +146,80 @@ def chat_hide_cmd(chat_id: str) -> None:
     if not asyncio.run(run()):
         raise typer.BadParameter(f"no such chat: {chat_id}")
     typer.echo(f"hidden {chat_id}")
+
+
+@game.command("add")
+def game_add_cmd(
+    file: Annotated[str, typer.Argument(help="A JSON list of days, each five rounds, or - for standard input.")],
+    start: Annotated[
+        datetime | None, typer.Option("--start", formats=["%Y-%m-%d"], help="First day; tomorrow (UTC) by default.")
+    ] = None,
+) -> None:
+    """Add days of five rounds, one after another. Keep the file out of the repository: it holds the answers."""
+    from pydantic import ValidationError
+
+    from ggskills.game import store
+
+    raw = sys.stdin.read() if file == "-" else Path(file).read_text()
+    try:
+        days = store.NewDays.validate_json(raw)
+    except ValidationError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    first: date = start.date() if start else datetime.now(UTC).date() + timedelta(days=1)
+
+    async def run() -> None:
+        async with _sessionmaker()() as session:
+            for row in await store.add_days(session, days, first):
+                typer.echo(f"#{row.number}.{row.round}  {row.day}  {row.category}  {row.question}")
+            await session.commit()
+
+    asyncio.run(run())
+
+
+@game.command("list")
+def game_list_cmd() -> None:
+    """List every round and its day."""
+
+    async def run() -> None:
+        async with _sessionmaker()() as session:
+            for p in await session.scalars(select(GamePuzzle).order_by(GamePuzzle.day, GamePuzzle.round)):
+                typer.echo(f"#{p.number}.{p.round}  {p.day}  {p.category}  {p.skill_name}  {p.question}")
+
+    asyncio.run(run())
+
+
+@game.command("remove")
+def game_remove_cmd(number: int) -> None:
+    """Remove a day's game before its day comes. The day stays empty, which breaks nobody's streak."""
+
+    async def run() -> None:
+        async with _sessionmaker()() as session:
+            rounds = list(await session.scalars(select(GamePuzzle).where(GamePuzzle.number == number)))
+            if not rounds:
+                raise typer.BadParameter(f"no game #{number}")
+            if rounds[0].day <= datetime.now(UTC).date():
+                raise typer.BadParameter(f"game #{number} has already been played")
+            for puzzle in rounds:
+                await session.delete(puzzle)
+            await session.commit()
+        typer.echo(f"removed #{number}")
+
+    asyncio.run(run())
+
+
+@game.command("results")
+def game_results_cmd() -> None:
+    """How often players find each skill's AI answer first time, with and without the skill. Luck alone is 20%."""
+    from ggskills.game import store
+
+    async def run() -> None:
+        async with _sessionmaker()() as session:
+            for r in await store.results(session):
+                side = "with skill" if r.with_skill else "no skill"
+                rate = f"{r.first_try / r.plays:.0%} found first time"
+                typer.echo(f"{r.skill}  {side}  {rate}  ({r.plays} plays, {r.puzzles} puzzles)")
+
+    asyncio.run(run())
 
 
 @app.command("worker")

@@ -503,7 +503,7 @@ export function ChatPage() {
             </p>
             {reveal.outcome && <p className="muted">{reveal.outcome}</p>}
             <div className="verdict-actions">
-              <Link to="/" className="btn-primary">
+              <Link to="/test" className="btn-primary">
                 New chat
               </Link>
               <Link to="/leaderboard" className="btn-outlined">
@@ -526,7 +526,7 @@ export function ChatPage() {
         onConflict={() => void refetch()}
         onStop={() => void stop()}
         stopping={stopping}
-        onNewChat={(task) => navigate("/", { state: { task } })}
+        onNewChat={(task) => navigate("/test", { state: { task } })}
         single={single}
       />
       {consent && <ConsentDialog busy={rerunning} onAgree={agree} onCancel={() => setConsent(false)} />}

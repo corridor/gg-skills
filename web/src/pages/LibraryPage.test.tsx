@@ -31,7 +31,7 @@ function renderLibrary(search = vi.fn().mockResolvedValue(skills)) {
           path="library"
           element={<LibraryPage search={search} loadCategories={vi.fn().mockResolvedValue(categories)} />}
         />
-        <Route index element={<Start />} />
+        <Route path="/test" element={<Start />} />
       </Routes>
     </MemoryRouter>,
   );

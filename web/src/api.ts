@@ -211,6 +211,66 @@ export const getSkillCategories = (signal?: AbortSignal) =>
   request<SkillCategories>("/api/skill-categories", { signal });
 export const getLeaderboard = (harness = "", model = "") =>
   request<Leaderboard>(`/api/leaderboard?${new URLSearchParams({ harness, model })}`);
+
+/** Who wrote a person's answer; sent only once the puzzle is over. */
+export type Credit = { author: string; year: number; url: string; license: string; license_url: string };
+/** `by` stays null until the answer is turned over. */
+export type GameAnswer = { text: string; by: "person" | "ai" | null; credit?: Credit };
+export type GameReveal = {
+  with_skill: boolean;
+  skill: { name: string; url: string; does: string };
+  model: string;
+  /** The AI's answer to the same question the other way: without the skill if this one had it, or with it. */
+  other_text: string;
+  first_try_rate: number | null;
+};
+export type GamePlay = {
+  question: string;
+  year: number;
+  answers: GameAnswer[];
+  tries: number;
+  max_tries: number;
+  elapsed_ms: number;
+  done: boolean;
+  found: boolean | null;
+  /** Three for finding the AI first time, down to none when it got away; null until the round is done. */
+  stars: number | null;
+  reveal: GameReveal | null;
+};
+/** `play` is null until the player starts the round. */
+export type GameRound = { category: string; play: GamePlay | null };
+/** The current day of Imposter. `result` comes once every round is done. */
+export type Game = {
+  number: number;
+  day: string;
+  next_at: string | null;
+  streak: number;
+  rounds: GameRound[];
+  /** `rank` is the place this result has, or would have, among today's signed-in players. */
+  result: { stars: number; time_ms: number; rank: number } | null;
+};
+export type GameRow = {
+  rank: number;
+  login: string;
+  stars: number;
+  /** Stars per round, in order. */
+  rounds: number[];
+  time_ms: number;
+  streak: number;
+  you: boolean;
+};
+export type GameBoard = {
+  number: number;
+  day: string;
+  today: GameRow[];
+  streaks: Pick<GameRow, "rank" | "login" | "streak" | "you">[];
+};
+export const getGame = () => request<Game>("/api/game");
+export const startRound = (number: number, round: number) => post<Game>("/api/game/start", { number, round });
+export const guessGame = (number: number, round: number, position: number) =>
+  post<Game>("/api/game/guess", { number, round, position });
+export const getGameBoard = () => request<GameBoard>("/api/game/leaderboard");
+
 export const createChat = (b: NewChat) => post<{ id: string }>("/api/chats", b);
 export const getChat = (id: string) => request<Chat>(`/api/chats/${encodeURIComponent(id)}`);
 export const voteChat = (id: string, choice: Choice) =>

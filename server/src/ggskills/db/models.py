@@ -1,11 +1,12 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -307,3 +308,61 @@ class FinderCall(Base):
     cache_read_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
     created_at: Mapped[datetime] = _created_at()
+
+
+class GamePuzzle(Base):
+    """One round of a day's Imposter: a question, four answers by people, and one by AI, written with a skill and
+    without. A day has five rounds, which share its number."""
+
+    __tablename__ = "game_puzzles"
+    __table_args__ = (UniqueConstraint("number", "round"), UniqueConstraint("day", "round"))
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    number: Mapped[int] = mapped_column(Integer)
+    # 1 to 5
+    round: Mapped[int] = mapped_column(Integer)
+    day: Mapped[date] = mapped_column(Date)
+    category: Mapped[str] = mapped_column(String)
+    question: Mapped[str] = mapped_column(Text)
+    year: Mapped[int] = mapped_column(Integer)
+    source_name: Mapped[str] = mapped_column(String)
+    source_url: Mapped[str] = mapped_column(String)
+    # four of {"text", "author", "year", "url", "license", "license_url"}
+    humans: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    skill_name: Mapped[str] = mapped_column(String)
+    skill_url: Mapped[str] = mapped_column(String)
+    # finishes the sentence "The AI used <skill>, which ..."
+    skill_does: Mapped[str] = mapped_column(String)
+    model: Mapped[str] = mapped_column(String)
+    ai_with_skill: Mapped[str] = mapped_column(Text)
+    ai_without_skill: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class GamePlayer(Base):
+    """Someone who plays Imposter: a browser at first, joined to a user once they sign in."""
+
+    __tablename__ = "game_players"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class GamePlay(Base):
+    """One player's go at one puzzle. Answers are numbered 0 to 3 for the people and 4 for the AI."""
+
+    __tablename__ = "game_plays"
+    __table_args__ = (Index("ix_game_plays_player_id", "player_id"),)
+
+    puzzle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("game_puzzles.id", ondelete="CASCADE"), primary_key=True)
+    player_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("game_players.id", ondelete="CASCADE"), primary_key=True)
+    # whether this player's AI answer is the one written with the skill
+    with_skill: Mapped[bool] = mapped_column(Boolean)
+    # the answers in the order this player sees them
+    shown: Mapped[list[int]] = mapped_column(JSONB)
+    guesses: Mapped[list[int]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
+    started_at: Mapped[datetime]
+    finished_at: Mapped[datetime | None]
+    # null until finished
+    found: Mapped[bool | None]
