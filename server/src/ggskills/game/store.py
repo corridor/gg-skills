@@ -1,12 +1,12 @@
-"""Reading and writing Imposter's puzzles, players and plays."""
+"""Reading and writing the daily game's puzzles, players and plays."""
 
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, Field, HttpUrl, TypeAdapter
-from sqlalchemy import delete, func, select, update
+from pydantic import AfterValidator, BaseModel, Field, HttpUrl, TypeAdapter, model_validator
+from sqlalchemy import case, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,11 +27,12 @@ class NewPuzzle(BaseModel):
     """One round as `ggskills game add` reads it."""
 
     category: str = Field(min_length=1)
+    kind: Literal["imposter", "better"] = "imposter"
     question: str = Field(min_length=1)
-    year: int
-    source_name: str = Field(min_length=1)
-    source_url: HttpUrl
-    humans: list[HumanAnswer] = Field(min_length=4, max_length=4)
+    year: int | None = None
+    source_name: str | None = Field(default=None, min_length=1)
+    source_url: HttpUrl | None = None
+    humans: list[HumanAnswer] = []
     skill_name: str = Field(min_length=1)
     skill_url: HttpUrl
     skill_does: str = Field(min_length=1)
@@ -39,16 +40,27 @@ class NewPuzzle(BaseModel):
     ai_with_skill: str = Field(min_length=1)
     ai_without_skill: str = Field(min_length=1)
 
+    @model_validator(mode="after")
+    def _people_only_in_imposter(self) -> Self:
+        if self.kind == rules.IMPOSTER:
+            if len(self.humans) != rules.AI or not (self.year and self.source_name and self.source_url):
+                raise ValueError("an imposter round needs four humans, a year, a source_name and a source_url")
+        elif self.humans:
+            raise ValueError("a better round has no humans in it")
+        return self
 
-def _all_different(rounds: list[NewPuzzle]) -> list[NewPuzzle]:
+
+def _a_fair_day(rounds: list[NewPuzzle]) -> list[NewPuzzle]:
     for field in ("category", "skill_name"):
         if len({getattr(r, field) for r in rounds}) < len(rounds):
             raise ValueError(f"every round of a day needs its own {field}")
+    if all(r.kind == rules.BETTER for r in rounds):
+        raise ValueError("a day needs an imposter round, where its stars come from")
     return rounds
 
 
 NewDay = Annotated[
-    list[NewPuzzle], Field(min_length=rules.ROUNDS, max_length=rules.ROUNDS), AfterValidator(_all_different)
+    list[NewPuzzle], Field(min_length=rules.MIN_ROUNDS, max_length=rules.MAX_ROUNDS), AfterValidator(_a_fair_day)
 ]
 NewDays = TypeAdapter(list[NewDay])
 
@@ -124,37 +136,41 @@ async def join_player(session: AsyncSession, player_id: uuid.UUID, user_id: uuid
 async def start_play(
     session: AsyncSession, puzzle: GamePuzzle, player_id: uuid.UUID, with_skill: bool, now: datetime
 ) -> GamePlay:
-    """Starts the clock, once: starting again returns the play as it is."""
+    """Starts the clock, once: starting again only takes it off pause."""
     await session.execute(
         insert(GamePlay)
         .values(
             puzzle_id=puzzle.id,
             player_id=player_id,
             with_skill=with_skill,
-            shown=rules.new_order(),
+            shown=rules.new_order(puzzle.kind),
             guesses=[],
             started_at=now,
         )
         .on_conflict_do_nothing()
     )
-    return await session.get_one(GamePlay, (puzzle.id, player_id))
+    play = await session.get_one(GamePlay, (puzzle.id, player_id), with_for_update=True, populate_existing=True)
+    rules.resume(play, now)
+    await session.flush()
+    return play
 
 
-async def streaks(session: AsyncSession, player_ids: list[uuid.UUID], current: date) -> dict[uuid.UUID, int]:
-    if not player_ids:
-        return {}
-    days = list(await session.scalars(select(GamePuzzle.day).distinct().where(GamePuzzle.day <= current)))
-    finished: dict[uuid.UUID, set[date]] = {p: set() for p in player_ids}
+async def _rounds_per_day(session: AsyncSession, current: date) -> dict[date, int]:
     rows = await session.execute(
-        select(GamePlay.player_id, GamePuzzle.day)
-        .join(GamePuzzle, GamePuzzle.id == GamePlay.puzzle_id)
-        .where(GamePlay.player_id.in_(player_ids), GamePlay.finished_at.is_not(None))
-        .group_by(GamePlay.player_id, GamePuzzle.day)
-        .having(func.count() == rules.ROUNDS)
+        select(GamePuzzle.day, func.count()).where(GamePuzzle.day <= current).group_by(GamePuzzle.day)
     )
-    for player_id, day in rows:
-        finished[player_id].add(day)
-    return {p: rules.streak(days, done, current) for p, done in finished.items()}
+    return {day: n for day, n in rows}
+
+
+async def streak(session: AsyncSession, player_id: uuid.UUID, current: date) -> int:
+    rounds = await _rounds_per_day(session, current)
+    rows = await session.execute(
+        select(GamePuzzle.day, func.count())
+        .join(GamePlay, GamePlay.puzzle_id == GamePuzzle.id)
+        .where(GamePlay.player_id == player_id, GamePlay.finished_at.is_not(None))
+        .group_by(GamePuzzle.day)
+    )
+    return rules.streak(rounds, {day for day, played in rows if played == rounds.get(day)}, current)
 
 
 async def first_try_rate(session: AsyncSession, puzzle_id: uuid.UUID, with_skill: bool) -> float | None:
@@ -172,50 +188,88 @@ async def first_try_rate(session: AsyncSession, puzzle_id: uuid.UUID, with_skill
     return first / plays if plays >= rules.MIN_PLAYS_FOR_RATE else None
 
 
-@dataclass(frozen=True)
-class Finisher:
-    player_id: uuid.UUID
-    login: str
-    key: tuple[int, int]
-    # per round, in order
-    stars: list[int]
-
-
-async def finishers(session: AsyncSession, number: int) -> list[Finisher]:
-    """Signed-in players who finished every round of the day, best first."""
-    rows = await session.execute(
-        select(GamePlay, User.login)
-        .join(GamePuzzle, GamePuzzle.id == GamePlay.puzzle_id)
-        .join(GamePlayer, GamePlayer.id == GamePlay.player_id)
-        .join(User, User.id == GamePlayer.user_id)
-        .where(GamePuzzle.number == number, GamePlay.finished_at.is_not(None))
-        .order_by(GamePuzzle.round)
-    )
-    players: dict[uuid.UUID, tuple[str, list[GamePlay]]] = {}
-    for play, login in rows:
-        players.setdefault(play.player_id, (login, []))[1].append(play)
-    done = [
-        Finisher(player_id, login, rules.rank_key(plays), [rules.stars(p) for p in plays])
-        for player_id, (login, plays) in players.items()
-        if len(plays) == rules.ROUNDS
-    ]
-    return sorted(done, key=lambda f: (f.key, f.login.casefold()))
-
-
-async def named_players(session: AsyncSession, number: int) -> list[tuple[uuid.UUID, str]]:
-    """Signed-in players who could have a streak: they finished a round of this game or the one before."""
-    rows = await session.execute(
-        select(GamePlayer.id, User.login)
-        .join(User, User.id == GamePlayer.user_id)
-        .where(
-            GamePlayer.id.in_(
-                select(GamePlay.player_id)
-                .join(GamePuzzle, GamePuzzle.id == GamePlay.puzzle_id)
-                .where(GamePuzzle.number.in_((number, number - 1)), GamePlay.finished_at.is_not(None))
+async def liked_rate(session: AsyncSession, puzzle_id: uuid.UUID) -> float | None:
+    """The share of votes for the answer with the skill; None until enough have voted."""
+    votes, liked = (
+        await session.execute(
+            select(func.count(), func.count().filter(GamePlay.guesses[0].as_integer() == rules.SKILLED)).where(
+                GamePlay.puzzle_id == puzzle_id, func.jsonb_array_length(GamePlay.guesses) > 0
             )
         )
+    ).one()
+    return liked / votes if votes >= rules.MIN_PLAYS_FOR_RATE else None
+
+
+@dataclass(frozen=True)
+class Standing:
+    player_id: uuid.UUID
+    # None for someone who hasn't signed in, or hasn't chosen one yet
+    name: str | None
+    # this week's, with each day's streak counted in
+    points: int
+    seconds: float
+    streak: int
+    level: str
+
+    @property
+    def key(self) -> tuple[int, float]:
+        """Most points first, then the fastest."""
+        return -self.points, self.seconds
+
+
+# what a finished round earns before the streak counts
+_EARNED = case(
+    (GamePuzzle.kind == rules.BETTER, rules.VOTE_POINTS),
+    (
+        GamePlay.found.is_(True),
+        rules.STAR_POINTS * func.greatest(0, rules.MAX_TRIES + 1 - func.jsonb_array_length(GamePlay.guesses)),
+    ),
+    else_=0,
+)
+_SECONDS = case(
+    (GamePuzzle.kind == rules.IMPOSTER, func.extract("epoch", GamePlay.finished_at - GamePlay.started_at)), else_=0
+)
+
+
+async def standings(session: AsyncSession, current: date, also: uuid.UUID | None = None) -> list[Standing]:
+    """The week's players up to the current day, best first: everyone with a name, and `also`, who finished every round
+    of a day in it."""
+    rounds = await _rounds_per_day(session, current)
+    name = func.coalesce(User.name, User.login)
+    rows = await session.execute(
+        select(GamePlay.player_id, name, GamePuzzle.day, func.count(), func.sum(_EARNED), func.sum(_SECONDS))
+        .join(GamePuzzle, GamePuzzle.id == GamePlay.puzzle_id)
+        .join(GamePlayer, GamePlayer.id == GamePlay.player_id)
+        .outerjoin(User, User.id == GamePlayer.user_id)
+        .where(
+            GamePlay.finished_at.is_not(None),
+            GamePuzzle.day <= current,
+            or_(name.is_not(None), GamePlayer.id == also),
+        )
+        .group_by(GamePlay.player_id, name, GamePuzzle.day)
     )
-    return [(player_id, login) for player_id, login in rows]
+    players: dict[tuple[uuid.UUID, str | None], dict[date, tuple[int, float]]] = {}
+    for player_id, shown_as, day, played, earned, seconds in rows:
+        if played == rounds[day]:
+            players.setdefault((player_id, shown_as), {})[day] = (int(earned), float(seconds))
+    monday = rules.week_start(current)
+    board = []
+    for (player_id, shown_as), days in players.items():
+        if max(days) < monday:
+            continue
+        runs = rules.runs(rounds, set(days))
+        points = {day: rules.with_streak(earned, runs[day]) for day, (earned, _) in days.items()}
+        board.append(
+            Standing(
+                player_id,
+                shown_as,
+                sum(n for day, n in points.items() if day >= monday),
+                sum(seconds for day, (_, seconds) in days.items() if day >= monday),
+                rules.streak(rounds, set(days), current),
+                rules.level(sum(points.values())),
+            )
+        )
+    return sorted(board, key=lambda s: (s.key, (s.name or "").casefold()))
 
 
 @dataclass(frozen=True)
@@ -238,8 +292,33 @@ async def results(session: AsyncSession) -> list[Result]:
             func.count().filter(GamePlay.guesses[0].as_integer() == rules.AI),
         )
         .join(GamePuzzle, GamePuzzle.id == GamePlay.puzzle_id)
-        .where(func.jsonb_array_length(GamePlay.guesses) > 0)
+        .where(GamePuzzle.kind == rules.IMPOSTER, func.jsonb_array_length(GamePlay.guesses) > 0)
         .group_by(GamePuzzle.skill_name, GamePlay.with_skill)
         .order_by(GamePuzzle.skill_name, GamePlay.with_skill.desc())
     )
     return [Result(*row) for row in rows]
+
+
+@dataclass(frozen=True)
+class Preference:
+    skill: str
+    puzzles: int
+    votes: int
+    liked: int
+
+
+async def preferences(session: AsyncSession) -> list[Preference]:
+    """Per skill, how often players preferred its answer in "Pick your partner"."""
+    rows: Any = await session.execute(
+        select(
+            GamePuzzle.skill_name,
+            func.count(GamePuzzle.id.distinct()),
+            func.count(),
+            func.count().filter(GamePlay.guesses[0].as_integer() == rules.SKILLED),
+        )
+        .join(GamePuzzle, GamePuzzle.id == GamePlay.puzzle_id)
+        .where(GamePuzzle.kind == rules.BETTER, func.jsonb_array_length(GamePlay.guesses) > 0)
+        .group_by(GamePuzzle.skill_name)
+        .order_by(GamePuzzle.skill_name)
+    )
+    return [Preference(*row) for row in rows]

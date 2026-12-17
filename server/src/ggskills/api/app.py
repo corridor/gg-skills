@@ -5,17 +5,20 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 
-from ggskills.api import auth, catalog, chats, finder, game, siwc
+from ggskills.api import auth, catalog, chats, finder, game, signin, siwc
 from ggskills.api.auth import GitHubOAuth, Sessionmaker
+from ggskills.api.signin import GoogleOAuth
 from ggskills.chats.files import FileStore
 from ggskills.config import Settings
 from ggskills.finder.agent import SkillFinder
 from ggskills.harness.registry import harnesses, local_harnesses
+from ggskills.mail import Mailer
 from ggskills.moderation import Moderator
 from ggskills.siwc.oauth import SIWCClient
 
 MIN_SECRET_KEY_CHARS = 32
 SESSION_COOKIE = "ggs"
+SESSION_S = 90 * 24 * 60 * 60
 
 
 def create_app(
@@ -25,6 +28,8 @@ def create_app(
     files: FileStore,
     github_oauth: GitHubOAuth,
     *,
+    google_oauth: GoogleOAuth | None = None,
+    mailer: Mailer | None = None,
     siwc_client: SIWCClient | None = None,
     skill_finder: SkillFinder | None = None,
 ) -> FastAPI:
@@ -41,6 +46,8 @@ def create_app(
         secret_key=settings.secret_key,
         session_cookie=SESSION_COOKIE,
         same_site="lax",
+        # counted from the last visit, so someone who plays now and then stays signed in
+        max_age=SESSION_S,
         https_only=settings.public_url.startswith("https://"),
     )
 
@@ -51,6 +58,7 @@ def create_app(
         return JSONResponse({"error": "invalid_request", "fields": fields}, status_code=400)
 
     app.include_router(auth.router(settings, sessionmaker, github_oauth))
+    app.include_router(signin.router(settings, sessionmaker, google_oauth, mailer))
     app.include_router(siwc.router(settings, sessionmaker, siwc_client or SIWCClient(settings)))
     app.include_router(
         catalog.router(sessionmaker, registry, siwc_enabled=settings.siwc_enabled, local_harnesses=local)

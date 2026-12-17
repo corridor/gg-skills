@@ -46,14 +46,34 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[uuid.UUID] = _uuid_pk()
-    github_id: Mapped[int] = mapped_column(BigInteger, unique=True)
-    login: Mapped[str] = mapped_column(String)
-    github_created_at: Mapped[datetime]
+    # the three GitHub columns go together: all None for someone who has only signed in another way
+    github_id: Mapped[int | None] = mapped_column(BigInteger, unique=True)
+    login: Mapped[str | None] = mapped_column(String)
+    github_created_at: Mapped[datetime | None]
+    google_id: Mapped[str | None] = mapped_column(String, unique=True)
+    # the verified address they sign in with, by code or with Google, in lower case; never shown to anyone
+    sign_in_email: Mapped[str | None] = mapped_column(String, unique=True)
+    # what they chose to be called; None shows the GitHub login
+    name: Mapped[str | None] = mapped_column(String)
     # the verified admin-domain email that makes this user an admin; None for everyone else
     email: Mapped[str | None] = mapped_column(String)
     is_admin: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     chatgpt_welcome_seen: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     consented_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = _created_at()
+
+
+class EmailCode(Base):
+    """A sign-in code sent by email. Only its digest is kept, and only for a day."""
+
+    __tablename__ = "email_codes"
+    __table_args__ = (Index("email_codes_created_at_idx", "created_at"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    email: Mapped[str] = mapped_column(String)
+    digest: Mapped[str] = mapped_column(String)
+    tries: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    expires_at: Mapped[datetime]
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -311,23 +331,26 @@ class FinderCall(Base):
 
 
 class GamePuzzle(Base):
-    """One round of a day's Imposter: a question, four answers by people, and one by AI, written with a skill and
-    without. A day has five rounds, which share its number."""
+    """One round of a day, whose rounds share its number. Each has a question and the AI's answer to it, written with a
+    skill and without. Imposter hides one of the two among four answers by people; "Pick your partner" shows both."""
 
     __tablename__ = "game_puzzles"
     __table_args__ = (UniqueConstraint("number", "round"), UniqueConstraint("day", "round"))
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     number: Mapped[int] = mapped_column(Integer)
-    # 1 to 5
+    # from 1
     round: Mapped[int] = mapped_column(Integer)
     day: Mapped[date] = mapped_column(Date)
     category: Mapped[str] = mapped_column(String)
+    # which game it is: "imposter" or "better"
+    kind: Mapped[str] = mapped_column(String, default="imposter", server_default="imposter")
     question: Mapped[str] = mapped_column(Text)
-    year: Mapped[int] = mapped_column(Integer)
-    source_name: Mapped[str] = mapped_column(String)
-    source_url: Mapped[str] = mapped_column(String)
-    # four of {"text", "author", "year", "url", "license", "license_url"}
+    # when and where people answered it, in Imposter
+    year: Mapped[int | None] = mapped_column(Integer)
+    source_name: Mapped[str | None] = mapped_column(String)
+    source_url: Mapped[str | None] = mapped_column(String)
+    # in Imposter, four of {"text", "author", "year", "url", "license", "license_url"}
     humans: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
     skill_name: Mapped[str] = mapped_column(String)
     skill_url: Mapped[str] = mapped_column(String)
@@ -340,7 +363,7 @@ class GamePuzzle(Base):
 
 
 class GamePlayer(Base):
-    """Someone who plays Imposter: a browser at first, joined to a user once they sign in."""
+    """Someone who plays the daily game: a browser at first, joined to a user once they sign in."""
 
     __tablename__ = "game_players"
 
@@ -350,19 +373,23 @@ class GamePlayer(Base):
 
 
 class GamePlay(Base):
-    """One player's go at one puzzle. Answers are numbered 0 to 3 for the people and 4 for the AI."""
+    """One player's go at one puzzle. In Imposter answers are numbered 0 to 3 for the people and 4 for the AI. In "Which
+    is better?" 0 is the one without the skill and 1 the one with it."""
 
     __tablename__ = "game_plays"
     __table_args__ = (Index("ix_game_plays_player_id", "player_id"),)
 
     puzzle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("game_puzzles.id", ondelete="CASCADE"), primary_key=True)
     player_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("game_players.id", ondelete="CASCADE"), primary_key=True)
-    # whether this player's AI answer is the one written with the skill
+    # in Imposter, whether this player's AI answer is the one written with the skill
     with_skill: Mapped[bool] = mapped_column(Boolean)
     # the answers in the order this player sees them
     shown: Mapped[list[int]] = mapped_column(JSONB)
+    # in "Pick your partner", only the answer they preferred
     guesses: Mapped[list[int]] = mapped_column(JSONB, default=list, server_default=text("'[]'::jsonb"))
     started_at: Mapped[datetime]
+    # set while the player has put the round aside; resuming moves started_at on by the time away
+    paused_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
-    # null until finished
+    # whether they found the AI; null until finished, and in "Pick your partner"
     found: Mapped[bool | None]

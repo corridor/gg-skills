@@ -19,18 +19,18 @@ export function wait(nextAt: string, now: number): string | null {
 
 export const days = (n: number) => `${n} ${n === 1 ? "day" : "days"}`;
 
-export const STARS_PER_ROUND = 3;
+const SQUARES = ["🟥", "🟨", "🟩"];
 
-const SQUARES = ["🟥", "🟧", "🟨", "🟩"];
-
-/** What a player shares: how it went, and nothing that gives the rounds away. */
+/** What a player shares: how the rounds with stars went, and nothing that gives them away. */
 export function shareText(game: Game, origin: string): string {
   if (!game.result) return "";
-  const { stars, time_ms } = game.result;
-  const squares = game.rounds.map((r) => SQUARES[r.play?.stars ?? 0]).join("");
+  const { stars, max_stars, time_ms } = game.result;
+  const squares = game.rounds
+    .filter(({ play }) => play && play.max_stars > 0)
+    .map(({ play }) => SQUARES[play?.stars ?? 0])
+    .join("");
   const streak = game.streak > 1 ? `\n🔥 ${days(game.streak)} in a row` : "";
-  const most = game.rounds.length * STARS_PER_ROUND;
-  return `Imposter #${game.number}\n⭐ ${stars}/${most} in ${clock(time_ms)}\n${squares}${streak}\n${origin}`;
+  return `GG Skills daily #${game.number}\n⭐ ${stars}/${max_stars} in ${clock(time_ms)}\n${squares}${streak}\n${origin}`;
 }
 
 export const reducedMotion = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;

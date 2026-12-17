@@ -2,6 +2,64 @@
 
 Date: 2026-12-16 · Status: live
 
+## Changed on 2026-12-17: four rounds, two games
+
+Where this differs from the rest of the document, this is what is built.
+
+**Why.** Five rounds of the same game wore thin, and Imposter only shows whether a skill makes AI pass as a person. The
+day should be more fun and should also show whether a skill makes the answer *better*.
+
+**A day** has four rounds that take turns: Imposter, Pick your partner, Imposter, Pick your partner. A day can hold two to
+five rounds, so days already made with five still work.
+
+**Pick your partner** (first called "Which is better?") shows two answers to one task, both by the same AI. One was
+written with a skill. The player picks the better one, as the AI they want on their side, and that is the whole round:
+nothing says a skill is involved until the pick is in, so it is an honest vote. Then both are labelled, the skill is named
+and linked, and, after 20 votes, the share who preferred it is shown. "Arrest the skill" was tried as a name and dropped,
+because it gave the skill away before the vote.
+
+- **The start page** is only the two games' logos, Play and the leaderboard: no headline and no explaining. Play starts
+  with the first round; pressing a game starts with that one. The rest follow, going around to whatever was skipped.
+- **The story** comes before a browser's first start page: "The year is 2035." "AI runs the world, and AI imposters are
+  everywhere." "The human race is trusting you to find them." One line at a time fades in and out over the whole screen,
+  and a press goes to the next. Then Play appears.
+- **A hint** of one sentence appears the first time a player opens each game, before its clock starts, and never again in
+  that browser.
+- **Stars** come from Imposter only, two for the first try and one for the second, so four a day. Pick your partner has no right answer to reward.
+  A streak and a place on the leaderboard still need every round of the day. A day needs at least one Imposter round.
+- **Two tries in Imposter**, not three: people who lose to the AI get more curious, not less.
+- **Points** decide the leaderboard: 50 a star, and 10 for a vote whichever answer it is for, so nobody has a reason to
+  vote dishonestly. Each more day in a row adds a tenth to a day's points, until they double. Speed earns nothing, since
+  rushing would spoil the data; it only settles a tie.
+- **The leaderboard** is one list, for the week from Monday (UTC), so a newcomer can win it. The first three stand on a
+  podium. Below the top 20, a player sees their own place and the one above it.
+- **Levels** are Recruit, Agent, Detective, Inspector, Chief and Legend, at 0, 300, 1,000, 3,000, 8,000 and 20,000 points
+  over all weeks. They never fall.
+- **Only today's and yesterday's games can be started**, so a streak can't be filled in later.
+- **Signing in is asked for once the day is done**, on the score page, where there is something to keep: the place this
+  week and the streak. Google, GitHub, or an email address and the 6-digit code sent to it; then, the first time, a name
+  for the leaderboard. Nobody is asked before that, and what they played comes along. A name can be changed in Settings,
+  and two people can have the same one. No passwords. Email addresses are never shown.
+- **One account works everywhere**, Test a skill and the skill finder included. Someone who adds GitHub keeps their
+  account, unless that GitHub account already had its own: then they get that one.
+- **Every rating counts**, whoever it is from. This drops the first version's rules against GitHub accounts younger than
+  30 days and against a skill's owner; votes those rules had left out now count too.
+- **Dropped as too complicated:** a page of the day's points, challenging a friend, a list of the AIs that fooled the most
+  people, and a rating that goes up and down.
+- **No clock in Pick your partner.** Hurrying would spoil the vote. Only Imposter's time counts in the ranking.
+- **Fair data:** the same AI and the same prompt on both sides, a random order per player, and a skill that fits the
+  task. A preference near 50% means the skill made no difference. `ggskills game results` lists both games.
+- **Picking rounds:** a pair whose two answers read the same is dropped, because there is nothing to vote on; which of
+  the two is better is never a reason to keep or drop one. Both answers are under about 75 words, and Imposter's five
+  add up to about 22 lines on a phone, so a round fits the screen.
+- **Pausing:** any round can be put aside. Its clock stops and its text is hidden until it is picked up again.
+- **Layouts:** phones get one column with the button at the bottom. Desktops get the question and button beside
+  Imposter's answers, and the two answers of Pick your partner side by side. Colors, type and cards are the same.
+
+Approaches for the new round: guess which answer had the skill (a guess is not a preference, so the data is worse); vote
+first, then guess for a star (built and tried first: two questions confused players, and guessing the skill gave them
+nothing); one vote, then the reveal (**chosen**: players only care which answer is better). Rounds made of pictures were
+tried and dropped: they looked poor on phones.
 
 ## Changed on 2026-12-16: five rounds a day
 
@@ -12,7 +70,8 @@ Where this differs from the rest of the document, this is what was built.
 - **Stars**: three for finding the AI first time, then two, one, and none when it gets away; 15 a day. The leaderboard
   puts most stars first, which is the same as fewest tries, then the fastest total time. It lists only finished days.
 - **A streak** counts days in a row with all five rounds finished.
-- **The look** is white cards on off-white, black type and one yellow, the same in light and dark mode.
+- **The look** is white cards on off-white, black type and one yellow. Dark mode keeps the yellow on near-black cards.
+  The site starts light for everyone; the toggle in the menu switches all of it, and the pick is remembered.
 - **Skills** now come from across the library, not only writing skills. A round measures one thing only: whether the
   skill makes AI harder to tell from a person. It doesn't measure how good a debugging or testing skill is at its job.
 

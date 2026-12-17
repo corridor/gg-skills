@@ -4,7 +4,7 @@ GG Skills finds out which agent skills actually help. A visitor picks a skill an
 
 ## What's in it
 
-- **Imposter, a daily game, on the front page.** Five rounds a day, each from its own category: four people and one AI answer the same tech question, and the player gets three tries to find the AI. The AI's answer is written with a skill, a different one each round, for some players and without it for others, so how often each is caught shows whether the skill works. It has streaks and a daily leaderboard: most stars (fewest tries) first, then the fastest time.
+- **A daily game on the front page.** Four short rounds that take turns between two games. In **Imposter**, four people and one AI answer the same tech question, and the player gets two tries to find the AI. It had a skill for some players and not for others, so how often each is caught shows whether the skill makes AI pass as a person. In **Pick your partner**, the player picks the better of two answers by the same AI, then sees which one was written with a skill; the votes show whether the skill makes the answer better. Stars and votes earn points, a streak adds to them, and points decide the weekly leaderboard and each player's level, from Recruit to Legend.
 - **Blind side-by-side chats.** Claude Code, Codex, and Gemini CLI run in sandboxes with no internet access. Their output streams live into two answer columns as text, tool calls, and file changes. The skill's name is masked until the vote so it can't give the answer away.
 - **Follow-ups.** After the first answers, the visitor can send more messages, and both sides get them, for up to `GGSKILLS_MAX_TURNS` turns.
 - **A file canvas for nearly any file the agents make.** It shows code with syntax highlighting, rendered HTML, Markdown, and SVG pages. It also shows PDF, Word, Excel, CSV, PowerPoint, Jupyter notebooks, images, audio, video, zip archives, and fonts. Other files show as text, or as a hex dump if they aren't text.
@@ -76,7 +76,7 @@ You need Docker with Compose, and Python with [uv](https://docs.astral.sh/uv/). 
 
    Compose runs the database migrations before it starts the API, worker, and gateway.
 
-4. Open [http://localhost:5173](http://localhost:5173). The local stack has a development login, so **Sign in** works without a GitHub app. If your `.env` has a GitHub app, **Sign in** goes to GitHub; start the API with `GGSKILLS_DEV=true docker compose up -d api` (or `ggskills api --dev`) and it signs in as the local tester instead. To sign in as a specific user, run this in the browser console. Add an `email` on the admin domain to sign in as an admin.
+4. Open [http://localhost:5173](http://localhost:5173). The local stack has a development login, so every way to sign in works with nothing set up: Google and GitHub sign in a stand-in, and the page shows the email code instead of sending it. If your `.env` has a GitHub app, **Continue with GitHub** goes to GitHub; start the API with `GGSKILLS_DEV=true docker compose up -d api` (or `ggskills api --dev`) and it signs in as the local tester instead. To sign in as a specific user, run this in the browser console. Add an `email` on the admin domain to sign in as an admin.
 
    ```js
    await fetch("/auth/dev-login", {
@@ -115,12 +115,13 @@ cd server
 uv run --env-file ../.env ggskills game add days.json --start 2026-12-17  # or - to read standard input
 uv run --env-file ../.env ggskills game list
 uv run --env-file ../.env ggskills game remove 12                            # only before its day
-uv run --env-file ../.env ggskills game results                              # first-try finds, per skill
+uv run --env-file ../.env ggskills game results                              # finds and votes, per skill
 ```
 
-- **The file** is a JSON list of days. A day is a list of five rounds with the fields of `NewPuzzle` in `server/src/ggskills/game/store.py`, each with its own skill and category. Each day takes the next free date.
+- **The file** is a JSON list of days. A day is a list of two to five rounds with the fields of `NewPuzzle` in `server/src/ggskills/game/store.py`, each with its own skill and category. A round's `kind` is `imposter` (the default), or `better` for Pick your partner, which has no `humans`, `year`, or source. Each day takes the next free date.
 - **Days** change at 00:00 UTC. When games run out, the last one stays up.
-- **The leaderboard** lists signed-in players by their GitHub name. Anyone can play without signing in.
+- **The leaderboard** lists signed-in players by the name they chose, or their GitHub name. Anyone can play without signing in, and is asked to sign in once the day is done; what they played comes along.
+- **Signing in** takes Google, GitHub, or a code sent by email. The same address through Google or a code is one account. Adding GitHub later keeps the account.
 
 ## Skill finder
 
@@ -176,7 +177,11 @@ For a shared deployment:
 
 - set `GGSKILLS_DEV_LOGIN=false`;
 - set `GGSKILLS_PUBLIC_URL`;
-- create a GitHub OAuth app with the callback `/auth/github/callback`, and set `GGSKILLS_GITHUB_CLIENT_ID` and `GGSKILLS_GITHUB_CLIENT_SECRET`. Sign-in asks GitHub only for the `user:email` permission, which it uses to recognize admins.
+- create a GitHub OAuth app with the callback `/auth/github/callback`, and set `GGSKILLS_GITHUB_CLIENT_ID` and `GGSKILLS_GITHUB_CLIENT_SECRET`. Sign-in asks GitHub only for the `user:email` permission, which it uses to recognize admins;
+- for sign-in with Google, create an OAuth client (a web application) in Google Cloud with the redirect address `/auth/google/callback` on your public URL, and set `GGSKILLS_GOOGLE_CLIENT_ID` and `GGSKILLS_GOOGLE_CLIENT_SECRET`. It asks only for the name and email address;
+- for sign-in with an email code, set `GGSKILLS_SMTP_HOST`, `GGSKILLS_SMTP_PORT`, `GGSKILLS_SMTP_USER`, `GGSKILLS_SMTP_PASSWORD`, and `GGSKILLS_EMAIL_FROM` to any mail service that sends from your domain. At most `GGSKILLS_EMAIL_CODES_PER_DAY` codes go out per 24 hours.
+
+A way to sign in that isn't set up isn't shown.
 
 The local stack runs a single worker that uses the host's Docker socket. Sandboxes share one internal network with no internet access.
 

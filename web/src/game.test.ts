@@ -1,13 +1,22 @@
 import type { Game, GamePlay } from "./api";
 import { clock, shareText, wait } from "./game";
 
-const game = (stars: number[], streak = 1): Game => ({
+const game = (stars: number[], streak = 1, most = stars.map(() => 2)): Game => ({
   number: 12,
   day: "2026-12-28",
   next_at: null,
   streak,
-  rounds: stars.map((n, i) => ({ category: `Category ${i}`, play: { stars: n } as GamePlay })),
-  result: { stars: stars.reduce((a, b) => a + b), time_ms: 221900, rank: 1 },
+  rounds: stars.map((n, i) => ({
+    kind: most[i] === 2 ? "imposter" : "better",
+    category: `Category ${i}`,
+    play: { stars: n, max_stars: most[i] } as GamePlay,
+  })),
+  result: {
+    stars: stars.reduce((a, b) => a + b),
+    max_stars: most.reduce((a, b) => a + b),
+    time_ms: 221900,
+    rank: 1,
+  },
 });
 
 it("shows times as minutes and seconds", () => {
@@ -22,8 +31,12 @@ it("counts down to the next game", () => {
 });
 
 it("shares the score without giving the rounds away", () => {
-  expect(shareText(game([3, 2, 1, 0, 3], 3), "https://x.test")).toBe(
-    "Imposter #12\n⭐ 9/15 in 3:41\n🟩🟨🟧🟥🟩\n🔥 3 days in a row\nhttps://x.test",
+  expect(shareText(game([2, 1, 1, 0, 2], 3), "https://x.test")).toBe(
+    "GG Skills daily #12\n⭐ 6/10 in 3:41\n🟩🟨🟨🟥🟩\n🔥 3 days in a row\nhttps://x.test",
   );
-  expect(shareText({ ...game([3, 3, 3, 3, 3]), result: null }, "https://x.test")).toBe("");
+  // a vote has no stars, so no square either
+  expect(shareText(game([1, 0, 2, 0], 1, [2, 0, 2, 0]), "https://x.test")).toBe(
+    "GG Skills daily #12\n⭐ 3/4 in 3:41\n🟨🟩\nhttps://x.test",
+  );
+  expect(shareText({ ...game([2, 2, 2, 2, 2]), result: null }, "https://x.test")).toBe("");
 });

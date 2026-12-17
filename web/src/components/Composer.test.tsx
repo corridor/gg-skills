@@ -176,7 +176,7 @@ test("signed out, you can type, and Find skills keeps the text for after sign-in
   const findSkills = vi.fn();
   render(<Composer options={options} onSubmit={() => {}} busy={false} signedOut findSkills={findSkills} />);
   const box = screen.getByLabelText("Task");
-  expect(box).toHaveAttribute("placeholder", expect.stringMatching(/Sign in with GitHub/));
+  expect(box).toHaveAttribute("placeholder", expect.stringMatching(/^Sign in to start/));
   expect(box).not.toHaveAttribute("readonly");
   await userEvent.type(box, "Make a pitch deck\nfor investors");
   await userEvent.click(screen.getByRole("button", { name: "Find skills" }));

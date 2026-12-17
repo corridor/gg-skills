@@ -26,7 +26,7 @@ sandbox = typer.Typer(no_args_is_help=True, help="Sandbox commands.")
 app.add_typer(sandbox, name="sandbox")
 chat = typer.Typer(no_args_is_help=True, help="Chat admin commands.")
 app.add_typer(chat, name="chat")
-game = typer.Typer(no_args_is_help=True, help="Daily game (Imposter) commands.")
+game = typer.Typer(no_args_is_help=True, help="Daily game commands.")
 app.add_typer(game, name="game")
 
 SEED_PATH = Path(__file__).resolve().parents[3] / "data" / "seed-skills.json"
@@ -91,7 +91,9 @@ def api_cmd(
 
     from ggskills.api.app import create_app
     from ggskills.api.auth import GitHubOAuthClient
+    from ggskills.api.signin import GoogleOAuthClient
     from ggskills.chats.files import LocalFileStore
+    from ggskills.mail import SmtpMailer
     from ggskills.moderation import make_moderator
 
     logging.basicConfig(level=logging.INFO)
@@ -109,6 +111,13 @@ def api_cmd(
         settings.github_client_secret,
         redirect_uri=f"{settings.public_url.rstrip('/')}/auth/github/callback",
     )
+    google = None
+    if settings.google_client_id:
+        google = GoogleOAuthClient(
+            settings.google_client_id,
+            settings.google_client_secret,
+            redirect_uri=f"{settings.public_url.rstrip('/')}/auth/google/callback",
+        )
     sessionmaker = make_sessionmaker(make_engine(settings.database_url))
     api = create_app(
         settings,
@@ -116,6 +125,8 @@ def api_cmd(
         moderator,
         LocalFileStore(Path(settings.files_dir)),
         github,
+        google_oauth=google,
+        mailer=SmtpMailer(settings) if settings.smtp_host else None,
         skill_finder=_make_finder(settings, sessionmaker),
     )
     # OAuth callback query strings contain short-lived authorization codes.
@@ -150,12 +161,12 @@ def chat_hide_cmd(chat_id: str) -> None:
 
 @game.command("add")
 def game_add_cmd(
-    file: Annotated[str, typer.Argument(help="A JSON list of days, each five rounds, or - for standard input.")],
+    file: Annotated[str, typer.Argument(help="A JSON list of days, each two to five rounds, or - for standard input.")],
     start: Annotated[
         datetime | None, typer.Option("--start", formats=["%Y-%m-%d"], help="First day; tomorrow (UTC) by default.")
     ] = None,
 ) -> None:
-    """Add days of five rounds, one after another. Keep the file out of the repository: it holds the answers."""
+    """Add days of rounds, one after another. Keep the file out of the repository: it holds the answers."""
     from pydantic import ValidationError
 
     from ggskills.game import store
@@ -183,7 +194,7 @@ def game_list_cmd() -> None:
     async def run() -> None:
         async with _sessionmaker()() as session:
             for p in await session.scalars(select(GamePuzzle).order_by(GamePuzzle.day, GamePuzzle.round)):
-                typer.echo(f"#{p.number}.{p.round}  {p.day}  {p.category}  {p.skill_name}  {p.question}")
+                typer.echo(f"#{p.number}.{p.round}  {p.day}  {p.kind}  {p.category}  {p.skill_name}  {p.question}")
 
     asyncio.run(run())
 
@@ -209,7 +220,9 @@ def game_remove_cmd(number: int) -> None:
 
 @game.command("results")
 def game_results_cmd() -> None:
-    """How often players find each skill's AI answer first time, with and without the skill. Luck alone is 20%."""
+    """What the rounds say about each skill. In Imposter, how often players find its AI answer first time, with and
+    without the skill; luck alone is 20%. In "Pick your partner", how often they preferred its answer; 50% means it made
+    no difference."""
     from ggskills.game import store
 
     async def run() -> None:
@@ -218,6 +231,8 @@ def game_results_cmd() -> None:
                 side = "with skill" if r.with_skill else "no skill"
                 rate = f"{r.first_try / r.plays:.0%} found first time"
                 typer.echo(f"{r.skill}  {side}  {rate}  ({r.plays} plays, {r.puzzles} puzzles)")
+            for v in await store.preferences(session):
+                typer.echo(f"{v.skill}  preferred by {v.liked / v.votes:.0%}  ({v.votes} votes, {v.puzzles} puzzles)")
 
     asyncio.run(run())
 

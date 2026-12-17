@@ -3,7 +3,6 @@
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from ggskills.db.models import ChatEvent
@@ -13,8 +12,6 @@ Mode = Literal["test", "use"]
 Vote = Literal["a", "b", "tie", "bad"]
 Result = Literal["skill", "baseline", "tie", "bad"]
 SideOutcome = Literal["ok", "agent_failed", "infra_failed"]
-
-MIN_ACCOUNT_AGE = timedelta(days=30)
 
 
 def result_from_vote(vote: Vote, skill_side: Side) -> Result:
@@ -47,22 +44,6 @@ def classify_outcome(a: SideOutcome, b: SideOutcome, skill_side: Side) -> Outcom
     # exactly one side failed as an agent; the side that finished wins
     finished: Side = "a" if a == "ok" else "b"
     return Outcome("auto", "skill" if finished == skill_side else "baseline")
-
-
-def is_counted(
-    *,
-    skill_loaded: bool | None,
-    voter_github_created_at: datetime,
-    voter_login: str,
-    skill_repo: str,
-    now: datetime,
-) -> bool:
-    owner = skill_repo.split("/")[0]
-    return (
-        skill_loaded is True
-        and now - voter_github_created_at >= MIN_ACCOUNT_AGE
-        and voter_login.casefold() != owner.casefold()
-    )
 
 
 SKILL_MASK = "[skill]"

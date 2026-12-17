@@ -16,6 +16,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,6 +34,8 @@ SESSION_USER = "uid"
 SESSION_STATE = "oauth_state"
 # the browser's player in the daily game, until it signs in
 SESSION_PLAYER = "player"
+# the first name Google gave, to start from when choosing a name
+SESSION_SUGGESTED_NAME = "suggested_name"
 DEV_ACCOUNT_AGE = timedelta(days=400)
 LOCAL_TESTER = "local-tester"
 
@@ -158,7 +161,8 @@ async def current_user(request: Request, session: AsyncSession) -> User | None:
 async def me_json(settings: Settings, session: AsyncSession, user: User) -> dict[str, Any]:
     connected = settings.siwc_enabled and await is_connected(session, user.id, client_id=settings.siwc_client_id)
     return {
-        "login": user.login,
+        "name": user.name or user.login,
+        "github_login": user.login,
         "is_admin": user.is_admin,
         "consented": user.consented_at is not None,
         "chatgpt_connected": connected,
@@ -195,6 +199,16 @@ async def _upsert_user(
     return await session.get_one(User, user_id, populate_existing=True)
 
 
+async def _add_github(session: AsyncSession, user: User | None, github_id: int) -> None:
+    """Someone signed in another way who now signs in with GitHub keeps their account, unless that GitHub account
+    already has its own."""
+    if user is None or user.github_id is not None:
+        return
+    if await session.scalar(select(User.id).where(User.github_id == github_id)) is None:
+        user.github_id = github_id
+        await session.flush()
+
+
 def _spend_json(spend: billing.Spend) -> dict[str, Any]:
     return {
         "input_tokens": spend.input_tokens,
@@ -204,8 +218,8 @@ def _spend_json(spend: billing.Spend) -> dict[str, Any]:
     }
 
 
-async def _join_player(request: Request, session: AsyncSession, user: User) -> None:
-    """Gives the user what this browser played in the daily game before signing in. Runs before _sign_in."""
+async def join_browsers_player(request: Request, session: AsyncSession, user: User) -> None:
+    """Gives the user what this browser played in the daily game before signing in. Runs before sign_in."""
     raw = request.session.get(SESSION_PLAYER)
     try:
         player_id = uuid.UUID(raw) if isinstance(raw, str) else None
@@ -216,7 +230,7 @@ async def _join_player(request: Request, session: AsyncSession, user: User) -> N
         await session.refresh(user)
 
 
-def _sign_in(request: Request, user: User) -> None:
+def sign_in(request: Request, user: User) -> None:
     request.session.clear()  # a fresh session on sign-in
     request.session[SESSION_USER] = str(user.id)
 
@@ -241,6 +255,7 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
             # A local stack with no GitHub app: sign in as the local tester instead of sending the visitor to a
             # GitHub page that can't exist. The tester is the developer, so an admin: no daily limits, admin views.
             async with sessionmaker() as session:
+                await _add_github(session, await current_user(request, session), _dev_github_id(LOCAL_TESTER))
                 user = await _upsert_user(
                     session,
                     _dev_github_id(LOCAL_TESTER),
@@ -248,9 +263,9 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
                     datetime.now(UTC) - DEV_ACCOUNT_AGE,
                     admin_login=True,
                 )
-                await _join_player(request, session, user)
+                await join_browsers_player(request, session, user)
                 await session.commit()
-            _sign_in(request, user)
+            sign_in(request, user)
             return RedirectResponse(settings.public_url, status_code=302)
         state = secrets.token_urlsafe(32)
         request.session[SESSION_STATE] = state
@@ -271,10 +286,11 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
         async with sessionmaker() as session:
             email = admin_email(gh.emails, settings.admin_email_domain)
             listed = gh.login.casefold() in {a.casefold() for a in settings.admin_github_logins}
+            await _add_github(session, await current_user(request, session), gh.id)
             user = await _upsert_user(session, gh.id, gh.login, gh.created_at, email, admin_login=listed)
-            await _join_player(request, session, user)
+            await join_browsers_player(request, session, user)
             await session.commit()
-        _sign_in(request, user)
+        sign_in(request, user)
         return RedirectResponse(settings.public_url, status_code=302)
 
     @r.post("/auth/logout")
@@ -291,10 +307,10 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
                 user = await _upsert_user(
                     session, _dev_github_id(body.login), body.login, datetime.now(UTC) - DEV_ACCOUNT_AGE, email
                 )
-                await _join_player(request, session, user)
+                await join_browsers_player(request, session, user)
                 await session.commit()
                 me = await me_json(settings, session, user)
-            _sign_in(request, user)
+            sign_in(request, user)
             return JSONResponse(me, headers={"Cache-Control": "private, no-store"})
 
     @r.get("/api/me")
@@ -303,7 +319,10 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
             user = await current_user(request, session)
             if user is None:
                 return error_response(401, "login_required")
-            return JSONResponse(await me_json(settings, session, user), headers={"Cache-Control": "private, no-store"})
+            body = await me_json(settings, session, user)
+            if body["name"] is None:
+                body["suggested_name"] = request.session.get(SESSION_SUGGESTED_NAME, "")
+            return JSONResponse(body, headers={"Cache-Control": "private, no-store"})
 
     @r.get("/api/me/usage")
     async def usage(request: Request) -> Response:
@@ -358,7 +377,7 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
                     {"model": model, **_spend_json(spend)}
                     for model, spend in sorted(ever.items(), key=lambda kv: -kv[1].cost_usd)
                 ],
-                "top_users": [{"login": u.login, "chats": u.chats, **_spend_json(u.spend)} for u in top],
+                "top_users": [{"name": u.name, "chats": u.chats, **_spend_json(u.spend)} for u in top],
                 "finder": {
                     "today": _spend_json(await billing.finder_spend(session, settings, since=billing.midnight_utc())),
                     "this_month": _spend_json(

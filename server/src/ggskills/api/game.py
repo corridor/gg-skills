@@ -1,10 +1,10 @@
-"""Imposter, the daily game: five rounds, each with five answers to one question, one of them by AI. Anyone can play;
-signed-in players are ranked. Nothing sent before a round ends says which answer is the AI's, who wrote the others, or
-names the skill."""
+"""The daily game. Its rounds are of two kinds: Imposter, five answers of which one is by AI, and "Pick your partner",
+two AI answers of which one had a skill. Anyone can play; signed-in players are ranked. Nothing sent before a round ends
+says which answer is which, who wrote it, or names the skill."""
 
 import random
 import uuid
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -17,17 +17,19 @@ from ggskills.api.auth import SESSION_PLAYER, Sessionmaker, current_user, error_
 from ggskills.db.models import GamePlay, GamePlayer, GamePuzzle
 from ggskills.game import rules, store
 
-BOARD_ROWS = 50
+BOARD_ROWS = 20
 
 
 class RoundBody(BaseModel):
     number: int
-    round: int = Field(ge=1, le=rules.ROUNDS)
+    round: int = Field(ge=1, le=rules.MAX_ROUNDS)
 
 
 class GuessBody(RoundBody):
     # where the answer is in the player's own order
     position: int = Field(ge=0, lt=rules.ANSWERS)
+    # how many guesses the player had made before this one, so one sent twice counts once
+    turn: int = Field(ge=0)
 
 
 def _private(body: dict[str, Any]) -> JSONResponse:
@@ -68,33 +70,50 @@ def router(sessionmaker: Sessionmaker) -> APIRouter:
 
     async def play_json(session: AsyncSession, puzzle: GamePuzzle, play: GamePlay) -> dict[str, Any]:
         done = play.finished_at is not None
+        paused = play.paused_at is not None
         answers = []
-        for answer in play.shown:
+        # while the clock is stopped there is nothing to read
+        for answer in [] if paused else play.shown:
             entry: dict[str, Any] = {"text": rules.answer_text(puzzle, play.with_skill, answer), "by": None}
-            if done or answer in play.guesses:
+            if puzzle.kind == rules.BETTER:
+                if done:
+                    entry["by"] = "skill" if answer == rules.SKILLED else "plain"
+            elif done or answer in play.guesses:
                 entry["by"] = "ai" if answer == rules.AI else "person"
-            if done and answer != rules.AI:
-                person = puzzle.humans[answer]
-                entry["credit"] = {k: person[k] for k in ("author", "year", "url", "license", "license_url")}
+                if done and answer != rules.AI:
+                    person = puzzle.humans[answer]
+                    entry["credit"] = {k: person[k] for k in ("author", "year", "url", "license", "license_url")}
             answers.append(entry)
         body: dict[str, Any] = {
-            "question": puzzle.question,
+            "kind": puzzle.kind,
+            "question": "" if paused else puzzle.question,
             "year": puzzle.year,
             "answers": answers,
             "tries": len(play.guesses),
-            "max_tries": rules.MAX_TRIES,
             "elapsed_ms": rules.elapsed_ms(play, utc_now()),
+            "paused": paused,
             "done": done,
             "found": play.found,
-            "stars": rules.stars(play) if done else None,
+            "stars": rules.stars(puzzle.kind, play) if done else None,
+            "max_stars": rules.max_stars(puzzle.kind),
             "reveal": None,
         }
+        skill = {"name": puzzle.skill_name, "url": puzzle.skill_url, "does": puzzle.skill_does}
+        if puzzle.kind == rules.BETTER:
+            body["favorite"] = play.shown.index(play.guesses[0]) if done else None
+            if done:
+                body["reveal"] = {
+                    "skill": skill,
+                    "model": puzzle.model,
+                    "liked_rate": await store.liked_rate(session, puzzle.id),
+                }
+            return body
+        body["max_tries"] = rules.MAX_TRIES
         if done:
             body["reveal"] = {
                 "with_skill": play.with_skill,
-                "skill": {"name": puzzle.skill_name, "url": puzzle.skill_url, "does": puzzle.skill_does},
+                "skill": skill,
                 "model": puzzle.model,
-                "other_text": rules.answer_text(puzzle, not play.with_skill, rules.AI),
                 "first_try_rate": await store.first_try_rate(session, puzzle.id, play.with_skill),
             }
         return body
@@ -103,30 +122,48 @@ def router(sessionmaker: Sessionmaker) -> APIRouter:
         first = rounds[0]
         plays = await store.plays_of(session, player, first.number) if player else {}
         upcoming = await store.next_day(session, utc_now().date())
-        streaks = await store.streaks(session, [player], first.day) if player else {}
         result = None
         if len(plays) == len(rounds) and all(p.finished_at for p in plays.values()):
-            key = rules.rank_key(plays.values())
-            ranked = await store.finishers(session, first.number)
+            stars, time_ms = rules.day_score((puzzle.kind, plays[puzzle.id]) for puzzle in rounds)
+            week = await store.standings(session, first.day, also=player)
             result = {
-                "stars": -key[0],
-                "time_ms": key[1],
-                "rank": 1 + sum(f.key < key for f in ranked if f.player_id != player),
+                "stars": stars,
+                "max_stars": sum(rules.max_stars(puzzle.kind) for puzzle in rounds),
+                "time_ms": time_ms,
+                "rank": next(i for i, s in enumerate(week, 1) if s.player_id == player),
             }
         return {
             "number": first.number,
             "day": first.day.isoformat(),
             "next_at": datetime.combine(upcoming, time(), UTC).isoformat() if upcoming else None,
-            "streak": streaks.get(player, 0) if player else 0,
+            "streak": await store.streak(session, player, first.day) if player else 0,
             "rounds": [
                 {
-                    "category": puzzle.category,
+                    "kind": puzzle.kind,
+                    # a round says nothing more about itself until it is opened
+                    "category": puzzle.category if puzzle.id in plays else None,
                     "play": await play_json(session, puzzle, plays[puzzle.id]) if puzzle.id in plays else None,
                 }
                 for puzzle in rounds
             ],
             "result": result,
         }
+
+    async def is_open(session: AsyncSession, first: GamePuzzle) -> bool:
+        """Today's game and yesterday's. An older day can't be made up for later, which would fake a streak."""
+        today = utc_now().date()
+        if today - timedelta(days=1) <= first.day <= today:
+            return True
+        current = await store.current_rounds(session, today)
+        return first.number == current[0].number if current else False
+
+    async def own_play(
+        session: AsyncSession, rounds: list[GamePuzzle], player: uuid.UUID | None, number: int
+    ) -> GamePlay | None:
+        if number > len(rounds) or player is None:
+            return None
+        key = (rounds[number - 1].id, player)
+        return await session.get(GamePlay, key, with_for_update=True, populate_existing=True)
 
     @r.get("/api/game")
     async def game(request: Request) -> Response:
@@ -142,16 +179,26 @@ def router(sessionmaker: Sessionmaker) -> APIRouter:
         async with sessionmaker() as session:
             # by number, so a game begun before midnight can still be finished after it
             rounds = await store.rounds_of(session, body.number)
-            if not rounds or rounds[0].day > utc_now().date():
+            if body.round > len(rounds) or not await is_open(session, rounds[0]):
                 return error_response(404, "no_puzzle")
             player = await current_player(request, session, create=True)
             assert player is not None
-            plays = await store.plays_of(session, player, body.number)
-            for earlier in rounds[: body.round - 1]:
-                play = plays.get(earlier.id)
-                if play is None or play.finished_at is None:
-                    return error_response(409, "round_locked")
-            await store.start_play(session, rounds[body.round - 1], player, random.random() < 0.5, utc_now())
+            puzzle = rounds[body.round - 1]
+            with_skill = puzzle.kind == rules.BETTER or random.random() < 0.5
+            await store.start_play(session, puzzle, player, with_skill, utc_now())
+            await session.commit()
+            return _private(await game_json(session, rounds, player))
+
+    @r.post("/api/game/pause")
+    async def pause(request: Request, body: RoundBody) -> Response:
+        """Stops a round's clock until it is started again."""
+        async with sessionmaker() as session:
+            player = await current_player(request, session)
+            rounds = await store.rounds_of(session, body.number)
+            play = await own_play(session, rounds, player, body.round)
+            if play is None:
+                return error_response(404, "not_started")
+            rules.pause(play, utc_now())
             await session.commit()
             return _private(await game_json(session, rounds, player))
 
@@ -160,59 +207,47 @@ def router(sessionmaker: Sessionmaker) -> APIRouter:
         async with sessionmaker() as session:
             player = await current_player(request, session)
             rounds = await store.rounds_of(session, body.number)
-            play = (
-                await session.get(
-                    GamePlay, (rounds[body.round - 1].id, player), with_for_update=True, populate_existing=True
-                )
-                if rounds and player
-                else None
-            )
+            play = await own_play(session, rounds, player, body.round)
             if play is None:
                 return error_response(404, "not_started")
-            answer = play.shown[body.position]
-            # a guess sent twice, or after the end, changes nothing
-            if play.finished_at is None and answer not in play.guesses:
-                rules.guess(play, answer, utc_now())
+            if body.position >= len(play.shown):
+                return error_response(422, "no_such_answer")
+            # a guess sent twice, during a pause or after the end changes nothing
+            if play.finished_at is None and play.paused_at is None and body.turn == len(play.guesses):
+                rules.guess(rounds[body.round - 1].kind, play, play.shown[body.position], utc_now())
                 await session.commit()
             return _private(await game_json(session, rounds, player))
 
     @r.get("/api/game/leaderboard")
     async def leaderboard(request: Request) -> Response:
-        """Today's best, by most stars and then time, and the longest streaks."""
+        """The week's best, by points and then time."""
         async with sessionmaker() as session:
-            rounds = await store.current_rounds(session, utc_now().date())
+            today = utc_now().date()
+            rounds = await store.current_rounds(session, today)
             if not rounds:
                 return error_response(404, "no_puzzle")
-            me = await current_player(request, session)
-            number: int = rounds[0].number
             current: date = rounds[0].day
-            named = await store.named_players(session, number)
-            days = await store.streaks(session, [p for p, _ in named], current)
-            today: list[dict[str, Any]] = [
+            me = await current_player(request, session)
+            week = [s for s in await store.standings(session, current) if s.name is not None]
+            mine = next((i for i, s in enumerate(week, 1) if s.player_id == me), None)
+            rows: list[dict[str, Any]] = [
                 {
                     "rank": i,
-                    "login": f.login,
-                    "stars": -f.key[0],
-                    "rounds": f.stars,
-                    "time_ms": f.key[1],
-                    "streak": days.get(f.player_id, 0),
-                    "you": f.player_id == me,
+                    "name": s.name,
+                    "points": s.points,
+                    "streak": s.streak,
+                    "level": s.level,
+                    "you": i == mine,
                 }
-                for i, f in enumerate(await store.finishers(session, number), 1)
-            ]
-            by_streak = sorted(((days[p], login, p) for p, login in named), key=lambda s: (-s[0], s[1].casefold()))
-            streaks: list[dict[str, Any]] = [
-                {"rank": i, "login": login, "streak": n, "you": p == me}
-                for i, (n, login, p) in enumerate(by_streak, 1)
-                if n
+                for i, s in enumerate(week, 1)
+                # the top, and the player with whoever is next to beat
+                if i <= BOARD_ROWS or (mine and mine - 1 <= i <= mine)
             ]
             return _private(
                 {
-                    "number": number,
-                    "day": current.isoformat(),
-                    # the top rows, and the player's own wherever it is
-                    "today": [row for row in today if row["rank"] <= BOARD_ROWS or row["you"]],
-                    "streaks": [row for row in streaks if row["rank"] <= BOARD_ROWS or row["you"]],
+                    "days_left": max(0, (rules.week_start(current) + timedelta(days=7) - today).days),
+                    "rows": rows,
+                    "levels": [{"name": name, "points": least} for name, least in rules.LEVELS],
                 }
             )
 

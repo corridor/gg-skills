@@ -9,6 +9,7 @@ import { HomePage } from "./pages/GamePage";
 import { LeaderboardPage } from "./pages/LeaderboardPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { SignInPage } from "./pages/SignInPage";
 import { StartPage } from "./pages/StartPage";
 
 export type ShellContext = {
@@ -132,6 +133,7 @@ export default function App() {
           <Route path="leaderboard" element={<GameLeaderboardPage />} />
           <Route path="ratings" element={<LeaderboardPage />} />
           <Route path="settings" element={<SettingsPage />} />
+          <Route path="signin" element={<SignInPage />} />
         </Route>
       </Routes>
     </BrowserRouter>

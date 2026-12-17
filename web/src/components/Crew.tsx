@@ -1,6 +1,4 @@
-import { STARS_PER_ROUND } from "../game";
-
-/** Imposter's two faces: a round one for a person, a square yellow one for the AI. */
+/** The game's two faces: a round one for a person, a square yellow one for the AI. */
 export function Face({ kind }: { kind: "person" | "ai" }) {
   return (
     <svg className={`face face-${kind}`} viewBox="0 0 32 32" aria-hidden="true">
@@ -27,7 +25,7 @@ export function Face({ kind }: { kind: "person" | "ai" }) {
   );
 }
 
-/** Five in a row with the AI among them, for the top of the game. */
+/** Five in a row with the AI among them, for Imposter. */
 export function Crew() {
   return (
     <div className="crew" aria-hidden="true">
@@ -36,6 +34,17 @@ export function Crew() {
       <Face kind="person" />
       <Face kind="ai" />
       <Face kind="person" />
+    </div>
+  );
+}
+
+/** Two AIs side by side, for Pick your partner. */
+export function Duo() {
+  return (
+    <div className="crew" aria-hidden="true">
+      <Face kind="ai" />
+      <span className="crew-or">or</span>
+      <Face kind="ai" />
     </div>
   );
 }
@@ -56,25 +65,13 @@ export function Star({ on = true }: { on?: boolean }) {
   );
 }
 
-/** A round's three stars. */
-export function Stars({ stars }: { stars: number }) {
+/** A round's stars, out of the most it could give. */
+export function Stars({ stars, of }: { stars: number; of: number }) {
   return (
-    <span className="stars" role="img" aria-label={`${stars} of ${STARS_PER_ROUND} stars`}>
-      {Array.from({ length: STARS_PER_ROUND }, (_, i) => (
+    <span className="stars" role="img" aria-label={`${stars} of ${of} ${of === 1 ? "star" : "stars"}`}>
+      {Array.from({ length: of }, (_, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: the stars are positions
         <Star key={i} on={i < stars} />
-      ))}
-    </span>
-  );
-}
-
-/** One dot per try left. */
-export function TriesLeft({ left, of }: { left: number; of: number }) {
-  return (
-    <span className="tries" role="img" aria-label={`${left} of ${of} tries left`}>
-      {Array.from({ length: of }, (_, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: the dots are positions
-        <i key={i} className={i < left ? undefined : "used"} />
       ))}
     </span>
   );

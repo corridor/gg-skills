@@ -49,7 +49,8 @@ function mockApi(onChat: Handler, extra: Record<string, Reply> = {}) {
 
 function renderStart(
   me: Me | null = {
-    login: "ann",
+    name: "ann",
+    github_login: "ann",
     is_admin: false,
     consented: true,
     chatgpt_connected: false,
@@ -84,12 +85,11 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-test("a 401 on submit sends the browser to GitHub sign-in", async () => {
+test("a 401 on submit sends the browser to sign in", async () => {
   mockApi(() => ({ status: 401, body: { error: "login_required" } }));
   renderStart(null);
   await submitTask();
   await waitFor(() => expect(api.signIn).toHaveBeenCalled());
-  expect(api.GITHUB_LOGIN_URL).toBe("/auth/github/login");
 });
 
 test("403 consent_required shows the dialog; I agree posts consent, retries and opens the chat", async () => {

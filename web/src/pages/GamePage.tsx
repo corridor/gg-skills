@@ -1,26 +1,28 @@
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useOutletContext } from "react-router";
 import type { ShellContext } from "../App";
-import {
-  ApiError,
-  type Game,
-  type GameAnswer,
-  type GamePlay,
-  GITHUB_LOGIN_URL,
-  getGame,
-  guessGame,
-  startRound,
-} from "../api";
-import { Crew, Face, Flame, Star, Stars, TriesLeft } from "../components/Crew";
+import { ApiError, type Game, type GamePlay, getGame, guessGame, pauseRound, startRound } from "../api";
+import { BetterAnswers, BetterVerdict } from "../components/BetterRound";
+import { Crew, Duo, Flame, Star, Stars } from "../components/Crew";
+import { ImposterAnswers, ImposterVerdict } from "../components/ImposterRound";
+import { Prologue } from "../components/Prologue";
+import { SignInCard } from "../components/SignInCard";
 import { returnedDraft } from "../draft";
-import { clock, days, reducedMotion, STARS_PER_ROUND, shareText, wait } from "../game";
+import { clock, reducedMotion, shareText, wait } from "../game";
 
-/** The front page: the game, unless the visitor is back from a sign-in they began on Test a skill. */
+/**
+ * The front page: the game, unless the visitor is back from a sign-in they began on Test a skill. Google and GitHub
+ * bring them back as a new visit ("default"); someone who gave up on signing in and pressed Play wants the game.
+ */
 export function HomePage() {
-  const { search } = useLocation();
-  const [elsewhere] = useState(() => returnedDraft() !== null || new URLSearchParams(search).has("chatgpt"));
+  const { search, key } = useLocation();
+  const [elsewhere] = useState(
+    () => (key === "default" && returnedDraft() !== null) || new URLSearchParams(search).has("chatgpt"),
+  );
   return elsewhere ? <Navigate to={`/test${search}`} replace /> : <GamePage />;
 }
+
+const GAMES = { imposter: "Imposter", better: "Pick your partner" };
 
 /** The running time. It counts on from what the server measured, so a reload can't reset it. */
 function Clock({ play }: { play: GamePlay }) {
@@ -28,11 +30,12 @@ function Clock({ play }: { play: GamePlay }) {
   const from = useRef({ play, at: now });
   if (from.current.play !== play) from.current = { play, at: performance.now() };
   useEffect(() => {
-    if (play.done) return;
+    if (play.done || play.paused) return;
     const timer = setInterval(() => setNow(performance.now()), 250);
     return () => clearInterval(timer);
   }, [play]);
-  const ms = play.done ? play.elapsed_ms : play.elapsed_ms + Math.max(0, now - from.current.at);
+  const ms =
+    play.done || play.paused ? play.elapsed_ms : play.elapsed_ms + Math.max(0, now - from.current.at);
   return (
     <span className="game-clock" role="timer">
       {clock(ms)}
@@ -50,11 +53,11 @@ function NextGame({ nextAt, onReady }: { nextAt: string | null; onReady: () => v
   const left = wait(nextAt, now);
   return left ? (
     <p className="game-next">
-      Five new rounds in <b>{left}</b>
+      New rounds in <b>{left}</b>
     </p>
   ) : (
     <button type="button" className="game-btn game-btn-plain" onClick={onReady}>
-      Five new rounds are here
+      New rounds are here
     </button>
   );
 }
@@ -87,139 +90,31 @@ function Share({ game }: { game: Game }) {
   );
 }
 
-/** The day's rounds as stops on a path: done with their stars, the next one lit, the rest to come. */
-function Path({ game, onOpen }: { game: Game; onOpen?: (round: number) => void }) {
-  const next = game.rounds.findIndex((r) => !r.play?.done);
+/** The finished day's rounds with their stars, each a way back into it. */
+function Path({ game, onOpen }: { game: Game; onOpen: (round: number) => void }) {
   return (
     <ol className="game-path" aria-label="Today's rounds">
-      {game.rounds.map(({ category, play }, i) => {
-        const done = play?.done;
-        const stop = (
-          <>
+      {game.rounds.map(({ kind, category, play }, i) => (
+        <li key={category}>
+          <button type="button" onClick={() => onOpen(i)} aria-label={`See round ${i + 1}, ${category}`}>
             <span className="stop">{i + 1}</span>
-            <span className="stop-name">{category}</span>
-            {done && <Stars stars={play.stars ?? 0} />}
-          </>
-        );
-        return (
-          <li key={category} className={done ? "done" : i === next ? "next" : undefined}>
-            {done && onOpen ? (
-              <button type="button" onClick={() => onOpen(i)} aria-label={`See round ${i + 1}, ${category}`}>
-                {stop}
-              </button>
-            ) : (
-              stop
-            )}
-          </li>
-        );
-      })}
+            <span className="stop-name">
+              <span className="stop-game">{GAMES[kind]}</span> {category}
+            </span>
+            {play && play.max_stars > 0 && <Stars stars={play.stars ?? 0} of={play.max_stars} />}
+          </button>
+        </li>
+      ))}
     </ol>
   );
 }
 
-function Answer({
-  answer,
-  chosen,
-  onChoose,
-  turning,
-  model,
-}: {
-  answer: GameAnswer;
-  chosen: boolean;
-  onChoose: () => void;
-  turning: boolean;
-  model?: string;
-}) {
-  if (answer.by === null) {
-    return (
-      <li>
-        <button type="button" className="game-answer" aria-pressed={chosen} onClick={onChoose}>
-          {answer.text}
-        </button>
-      </li>
-    );
-  }
-  const { credit } = answer;
-  let by: ReactNode = "A person wrote this";
-  if (answer.by === "ai") by = model ? `AI wrote this (${model})` : "AI wrote this";
-  else if (credit) {
-    by = (
-      <>
-        <a href={credit.url} target="_blank" rel="noreferrer">
-          {credit.author}, {credit.year}
-        </a>{" "}
-        <a className="game-license" href={credit.license_url} target="_blank" rel="noreferrer">
-          {credit.license}
-        </a>
-      </>
-    );
-  }
-  return (
-    <li>
-      <div className={`game-answer is-${answer.by}${turning ? " turning" : ""}`}>
-        {answer.text}
-        <p className="game-by">
-          <Face kind={answer.by} /> <span>{by}</span>
-        </p>
-      </div>
-    </li>
-  );
-}
-
-const VERDICTS = ["The AI fooled you", "Got it, just in time", "Nice catch", "First try!"];
-
-/** How a round ended, and which skill the AI had. */
-function Verdict({ play }: { play: GamePlay }) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  // it appears above the answers, so take the player to it
-  useEffect(() => {
-    heading.current?.focus({ preventScroll: true });
-    window.scrollTo({ top: 0 });
-  }, []);
-  const { reveal } = play;
-  if (!reveal) return null;
-  const skill = (
-    <a href={reveal.skill.url} target="_blank" rel="noreferrer">
-      {reveal.skill.name}
-    </a>
-  );
-  return (
-    <section className={play.found ? "game-verdict found" : "game-verdict"} aria-label="How this round ended">
-      <div className="game-verdict-top">
-        <h2 ref={heading} tabIndex={-1}>
-          {VERDICTS[play.stars ?? 0]}
-        </h2>
-        <Stars stars={play.stars ?? 0} />
-      </div>
-      {reveal.first_try_rate !== null && (
-        <p>
-          {Math.round(reveal.first_try_rate * 100)}% of players caught it first try. Pure luck would be 20%.
-        </p>
-      )}
-      <p>
-        {reveal.with_skill ? (
-          <>
-            This AI had help from {skill}, a skill that {reveal.skill.does}.
-          </>
-        ) : (
-          <>
-            This AI had no help. Some players got one that used {skill}, a skill that {reveal.skill.does}.
-          </>
-        )}
-      </p>
-      <details>
-        <summary>See what it wrote {reveal.with_skill ? "without" : "with"} the skill</summary>
-        <blockquote>{reveal.other_text}</blockquote>
-      </details>
-    </section>
-  );
-}
-
+/** What the day's stars earn, by their share of the most there were. */
 const TITLES: [least: number, title: string][] = [
-  [15, "Perfect score!"],
-  [12, "Sharp eye"],
-  [8, "Well played"],
-  [4, "Not bad"],
+  [1, "Perfect score!"],
+  [0.75, "Sharp eye"],
+  [0.5, "Well played"],
+  [0.25, "Not bad"],
   [0, "The AI wins today"],
 ];
 
@@ -239,15 +134,14 @@ function DayResult({
     window.scrollTo({ top: 0 });
   }, []);
   if (!result) return null;
-  const most = game.rounds.length * STARS_PER_ROUND;
   return (
     <div className="game game-day">
       <section className="game-score" aria-label="Your score today">
-        <p className="game-kicker">Imposter #{game.number}</p>
-        <h1>{TITLES.find(([least]) => result.stars >= least)?.[1]}</h1>
+        <p className="game-kicker">Day #{game.number}</p>
+        <h1>{TITLES.find(([least]) => result.stars / result.max_stars >= least)?.[1]}</h1>
         <p className="game-total">
           <b>{result.stars}</b>
-          <span>/ {most}</span>
+          <span>/ {result.max_stars}</span>
           <Star />
         </p>
         <dl className="game-stats">
@@ -267,28 +161,186 @@ function DayResult({
           </div>
         </dl>
       </section>
-      <Path game={game} onOpen={onOpen} />
-      <p className="game-note">Tap a round to see its answers again.</p>
-      <div className="game-actions">
-        <Share game={game} />
-        <Link className="game-btn game-btn-plain" to="/leaderboard">
-          Leaderboard
-        </Link>
+      <div className="game-after">
+        {meReady && !me?.name && (
+          <SignInCard
+            title={`You'd be #${result.rank} this week`}
+            why="Sign in to join the leaderboard and keep your streak."
+            onChange={onReady}
+          />
+        )}
+        <Path game={game} onOpen={onOpen} />
+        <div className="game-actions">
+          <Share game={game} />
+          <Link className="game-btn game-btn-plain" to="/leaderboard">
+            Leaderboard
+          </Link>
+        </div>
+        <NextGame nextAt={game.next_at} onReady={onReady} />
       </div>
-      {meReady && !me && (
-        <p className="game-signin">
-          You'd be #{result.rank} today. <a href={GITHUB_LOGIN_URL}>Sign in with GitHub</a> to join the
-          leaderboard and keep your streak.
-        </p>
-      )}
-      <NextGame nextAt={game.next_at} onReady={onReady} />
     </div>
   );
 }
 
-/** Where a visit picks up: in a round left open, else at the path, or the score once all are done. */
+const SMALLEST_TEXT = 0.84;
+
+/** Shrinks a long round's text a little so that it fits the screen without scrolling, where it can. */
+function useFit(round: number | null, play: GamePlay | null) {
+  const box = useRef<HTMLDivElement>(null);
+  const playing = play !== null && !play.done && !play.paused;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each round has its own text to fit
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el || !playing) return;
+    const shrink = () => {
+      // beside the question, only the answers scroll
+      const scrolls = (el.clientHeight ? el : el.querySelector(".game-answers")) ?? el;
+      let size = 1;
+      do {
+        el.style.setProperty("--fit", String(size));
+        size -= 0.04;
+      } while (scrolls.scrollHeight > scrolls.clientHeight && size >= SMALLEST_TEXT - 0.001);
+    };
+    shrink();
+    document.fonts?.ready.then(shrink);
+    window.addEventListener("resize", shrink);
+    return () => window.removeEventListener("resize", shrink);
+  }, [round, playing]);
+  return box;
+}
+
+const LOGOS = { imposter: Crew, better: Duo };
+/** Said once, the first time a player opens each game. */
+const HINTS = {
+  imposter: "One of the five answers was written by AI. Find it.",
+  better: "Choose the answer you think is better.",
+};
+
+/** What this browser has already been told, so the story and each hint come once. */
+function told(what: string): boolean {
+  try {
+    return localStorage.getItem(`ggskills.${what}`) !== null;
+  } catch {
+    return false;
+  }
+}
+
+function keepTold(what: string) {
+  try {
+    localStorage.setItem(`ggskills.${what}`, "1");
+  } catch {
+    // without storage they see it again next time
+  }
+}
+
+/** The round to play next: the first unfinished one from `from` on, then around. Of one game only, with `kind`. */
+function nextRound(game: Game, from: number, kind?: GamePlay["kind"]): number | null {
+  const count = game.rounds.length;
+  for (let n = 0; n < count; n++) {
+    const i = (from + n) % count;
+    const r = game.rounds[i];
+    if (!r.play?.done && (!kind || r.kind === kind)) return i;
+  }
+  return null;
+}
+
+/** The day's games, each a way to start with it. */
+function Games({ game, busy, onOpen }: { game: Game; busy: boolean; onOpen: (round: number) => void }) {
+  const kinds = (["imposter", "better"] as const).filter((kind) => game.rounds.some((r) => r.kind === kind));
+  const begun = game.rounds.some((r) => r.play);
+  return (
+    <ul className="game-menu">
+      {kinds.map((kind) => {
+        const Logo = LOGOS[kind];
+        const next = nextRound(game, 0, kind);
+        const rounds = game.rounds.filter((r) => r.kind === kind);
+        const done = rounds.filter((r) => r.play?.done).length;
+        return (
+          <li key={kind}>
+            <button
+              type="button"
+              onClick={() => next !== null && onOpen(next)}
+              disabled={busy || next === null}
+              aria-label={begun ? `${GAMES[kind]}, ${done} of ${rounds.length} rounds done` : GAMES[kind]}
+            >
+              <Logo />
+              <span className="game-name">{GAMES[kind]}</span>
+              {begun && (
+                <span className="game-pips">
+                  {rounds.map((_, i) => (
+                    // biome-ignore lint/suspicious/noArrayIndexKey: the pips are positions
+                    <i key={i} className={i < done ? "done" : undefined} />
+                  ))}
+                </span>
+              )}
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** What to do in a game, before its first round. The clock hasn't started. */
+function Hint({
+  kind,
+  busy,
+  failed,
+  onStart,
+}: {
+  kind: GamePlay["kind"];
+  busy: boolean;
+  failed: boolean;
+  onStart: () => void;
+}) {
+  const start = useRef<HTMLButtonElement>(null);
+  useEffect(() => start.current?.focus(), []);
+  const Logo = LOGOS[kind];
+  return (
+    <div className="game game-intro game-hint">
+      <Logo />
+      <h1>{GAMES[kind]}</h1>
+      <p id="game-hint">{HINTS[kind]}</p>
+      <div className="game-go">
+        <button
+          ref={start}
+          type="button"
+          className="game-btn"
+          aria-describedby="game-hint"
+          onClick={onStart}
+          disabled={busy}
+        >
+          {failed ? <span role="alert">Didn't go through. Try again</span> : "Start"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** What the player is asked to do, above the answers. */
+function Question({ play }: { play: GamePlay }) {
+  return (
+    <div className="game-question" aria-live="polite">
+      <p className="game-task">{GAMES[play.kind]}</p>
+      <h1>
+        {play.question} {play.kind === "imposter" && <small>asked in {play.year}</small>}
+      </h1>
+    </div>
+  );
+}
+
+/** What the button under the answers says until the round is over. */
+function ask(play: GamePlay, ready: boolean): string {
+  if (play.kind === "imposter") {
+    if (ready) return "This is the AI";
+    return play.tries > 0 ? "That was a person. Try again" : "Pick the one by AI";
+  }
+  return ready ? "This one is better" : "Pick the better one";
+}
+
+/** Where a visit picks up: in a round left running, else at the start, or the score once all are done. */
 const openRound = (game: Game): number | null => {
-  const open = game.rounds.findIndex((r) => r.play && !r.play.done);
+  const open = game.rounds.findIndex((r) => r.play && !r.play.done && !r.play.paused);
   return open < 0 ? null : open;
 };
 
@@ -303,6 +355,17 @@ export function GamePage() {
   // the answers that turned over in this visit, so only those play their turn
   const [turned, setTurned] = useState<"all" | number | null>(null);
 
+  // the round waiting behind its game's hint
+  const [waiting, setWaiting] = useState<number | null>(null);
+  const [story, setStory] = useState(() => !told("prologue"));
+  const endStory = useCallback(() => {
+    keepTold("prologue");
+    setStory(false);
+  }, []);
+
+  const current = game && round !== null ? game.rounds[round].play : null;
+  const box = useFit(round, current);
+
   const load = useCallback(() => {
     setProblem(null);
     setChosen(null);
@@ -315,6 +378,29 @@ export function GamePage() {
       .catch((e) => setProblem(e instanceof ApiError && e.code === "no_puzzle" ? "none" : "failed"));
   }, []);
   useEffect(load, [load]);
+
+  const choose = useCallback((position: number) => {
+    setFailed(false);
+    setChosen(position);
+  }, []);
+
+  // on a keyboard, a number picks an answer and Enter presses the button under them
+  useEffect(() => {
+    if (!current) return;
+    const press = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+      const focused = document.activeElement as HTMLElement | null;
+      if (e.key === "Enter" && !focused?.closest("button, a, input"))
+        document.querySelector<HTMLElement>(".game-bar .game-btn")?.click();
+      const position = Number(e.key) - 1;
+      if (!current.done && current.answers[position]?.by === null) {
+        focused?.blur();
+        choose(position);
+      }
+    };
+    window.addEventListener("keydown", press);
+    return () => window.removeEventListener("keydown", press);
+  }, [current, choose]);
 
   const show = (i: number | null) => {
     setChosen(null);
@@ -330,6 +416,7 @@ export function GamePage() {
     setFailed(false);
     try {
       setGame(await startRound(game.number, i + 1));
+      setWaiting(null);
       show(i);
     } catch {
       setFailed(true);
@@ -338,14 +425,40 @@ export function GamePage() {
     }
   };
 
-  const guess = async () => {
-    if (!game || chosen === null || round === null) return;
+  /** Goes to a round, by way of its game's hint if this player hasn't had it. */
+  const open = (i: number) => {
+    if (!game) return;
+    const { kind, play } = game.rounds[i];
+    if (play || told(`hint.${kind}`)) return begin(i);
+    show(null);
+    setWaiting(i);
+  };
+
+  /** Stops for now. A round still being played keeps its place, with its clock stopped. */
+  const pause = async () => {
+    if (!game || round === null) return;
+    if (game.rounds[round].play?.done) return show(null);
     setBusy(true);
     setFailed(false);
     try {
-      const next = await guessGame(game.number, round + 1, chosen);
+      setGame(await pauseRound(game.number, round + 1));
+      show(null);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const guess = async () => {
+    if (!game || !current || chosen === null || round === null) return;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const next = await guessGame(game.number, round + 1, chosen, current.tries);
       const after = next.rounds[round].play;
-      if (!reducedMotion()) navigator.vibrate?.(after?.found ? [30, 40, 30] : 60);
+      const buzz = after?.kind === "better" ? 20 : after?.found ? [30, 40, 30] : 60;
+      if (!reducedMotion()) navigator.vibrate?.(buzz);
       setTurned(after?.done ? "all" : chosen);
       setGame(next);
       setChosen(null);
@@ -360,7 +473,7 @@ export function GamePage() {
     return (
       <div className="game game-intro">
         <Crew />
-        <h1>Imposter</h1>
+        <h1>GG Skills</h1>
         <p role="alert">
           {problem === "none"
             ? "The first rounds are on their way."
@@ -382,94 +495,114 @@ export function GamePage() {
     );
   }
 
-  const trouble = failed && (
-    <p className="game-trouble" role="alert">
-      That didn't go through. Try again.
-    </p>
-  );
-  const play = round === null ? null : game.rounds[round].play;
-  if (round === null || !play) {
+  if (waiting !== null) {
+    const { kind } = game.rounds[waiting];
+    return (
+      <Hint
+        kind={kind}
+        busy={busy}
+        failed={failed}
+        onStart={() => {
+          keepTold(`hint.${kind}`);
+          begin(waiting);
+        }}
+      />
+    );
+  }
+
+  const play = current;
+  if (round === null || !play || play.paused) {
     if (game.result) return <DayResult game={game} onOpen={show} onReady={load} />;
-    const next = game.rounds.findIndex((r) => !r.play?.done);
+    if (story && !game.rounds.some((r) => r.play)) return <Prologue onDone={endStory} />;
+    const aside = game.rounds.findIndex((r) => r.play && !r.play.done);
+    const next = nextRound(game, Math.max(0, aside)) ?? 0;
     return (
       <div className="game game-intro">
-        <Crew />
-        <h1>Imposter</h1>
-        <p>Five answers. Four people, one AI. Find the AI in three tries.</p>
-        <Path game={game} onOpen={show} />
-        {game.streak > 0 && (
-          <p className="game-streak">
-            <Flame /> {days(game.streak)} in a row. Keep it going.
-          </p>
-        )}
+        <h1 className="sr-only">GG Skills</h1>
+        <Games game={game} busy={busy} onOpen={open} />
         <div className="game-go">
-          {trouble}
-          <button type="button" className="game-btn" onClick={() => begin(next)} disabled={busy}>
-            {next === 0 ? "Play" : `Play round ${next + 1}`}
+          <button type="button" className="game-btn" onClick={() => open(next)} disabled={busy}>
+            {failed ? (
+              <span role="alert">Didn't go through. Try again</span>
+            ) : game.rounds.some((r) => r.play) ? (
+              "Continue"
+            ) : (
+              "Play"
+            )}
           </button>
-          <p className="game-note">
-            Each round's clock starts when you press play. <Link to="/leaderboard">Today's leaderboard</Link>
-          </p>
+          <Link className="game-quiet" to="/leaderboard">
+            Leaderboard
+          </Link>
         </div>
       </div>
     );
   }
 
-  const last = round === game.rounds.length - 1;
+  const next = nextRound(game, round + 1);
+  const left = play.kind === "imposter" ? play.max_tries - play.tries : 0;
   return (
-    <div className="game">
+    <div className={`game game-round is-${play.kind}`}>
       <header className="game-head">
         <span className="game-pips" role="img" aria-label={`Round ${round + 1} of ${game.rounds.length}`}>
           {game.rounds.map((r, i) => (
-            <i key={r.category} className={i === round ? "now" : r.play?.done ? "done" : undefined} />
+            // biome-ignore lint/suspicious/noArrayIndexKey: the pips are positions
+            <i key={i} className={i === round ? "now" : r.play?.done ? "done" : undefined} />
           ))}
         </span>
-        <TriesLeft
-          left={play.found ? play.max_tries - play.tries + 1 : play.max_tries - play.tries}
-          of={play.max_tries}
-        />
-        <Clock play={play} />
+        {play.kind === "imposter" && (
+          <>
+            {!play.done && (
+              <span className="game-left">
+                {left} {left === 1 ? "try" : "tries"} left
+              </span>
+            )}
+            <Clock play={play} />
+          </>
+        )}
+        {!game.result && (
+          <button
+            type="button"
+            className="game-pause"
+            aria-label="Pause and continue later"
+            onClick={pause}
+            disabled={busy}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M8.5 6v12M15.5 6v12" />
+            </svg>
+          </button>
+        )}
       </header>
-      <div className="game-question" key={`question-${round}`}>
-        <p>
-          <span className="game-chip">{game.rounds[round].category}</span> Asked in {play.year}
-        </p>
-        <h1>{play.question}</h1>
+      <div className={play.done ? "game-scroll" : "game-scroll playing"} ref={box} key={round}>
+        <Question play={play} />
+        {play.kind === "imposter" ? (
+          <>
+            {play.done && <ImposterVerdict play={play} />}
+            <ImposterAnswers play={play} chosen={chosen} onChoose={choose} turned={turned} />
+          </>
+        ) : (
+          <>
+            {play.done && <BetterVerdict play={play} />}
+            <BetterAnswers play={play} chosen={chosen} onChoose={choose} />
+          </>
+        )}
       </div>
-      {play.done && <Verdict play={play} />}
-      <ol className="game-answers" aria-label="Answers" key={`answers-${round}`}>
-        {play.answers.map((answer, i) => (
-          <Answer
-            // biome-ignore lint/suspicious/noArrayIndexKey: an answer's place never changes
-            key={i}
-            answer={answer}
-            chosen={chosen === i}
-            onChoose={() => setChosen(i)}
-            turning={turned === "all" || turned === i}
-            model={play.reveal?.model}
-          />
-        ))}
-      </ol>
       <div className="game-bar">
-        {trouble ||
-          (!play.done && play.tries > 0 && chosen === null && (
-            <p role="status">A person wrote that. Try again.</p>
-          ))}
         {!play.done ? (
           <button type="button" className="game-btn" onClick={guess} disabled={chosen === null || busy}>
-            {chosen === null ? "Tap the one AI wrote" : "This is the AI"}
+            {failed ? (
+              <span role="alert">Didn't go through. Try again</span>
+            ) : (
+              <span role="status">{ask(play, chosen !== null)}</span>
+            )}
           </button>
-        ) : game.result ? (
+        ) : next === null ? (
           <button type="button" className="game-btn" onClick={() => show(null)}>
-            {turned === "all" && last ? "See your score" : "Back to your score"}
-          </button>
-        ) : game.rounds[round + 1]?.play ? (
-          <button type="button" className="game-btn" onClick={() => show(null)}>
-            Back to the rounds
+            {turned === "all" ? "See your score" : "Back to your score"}
           </button>
         ) : (
-          <button type="button" className="game-btn" onClick={() => begin(round + 1)} disabled={busy}>
-            Next round
+          <button type="button" className="game-btn" onClick={() => open(next)} disabled={busy}>
+            {failed ? <span role="alert">Didn't go through. Try again</span> : "Next round"}
           </button>
         )}
       </div>

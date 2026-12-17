@@ -1,7 +1,12 @@
 import { markSigningIn } from "./draft";
 
 export type Me = {
-  login: string;
+  /** What the leaderboard calls them; null until they choose, for someone who didn't sign in with GitHub. */
+  name: string | null;
+  /** Null without a GitHub account. */
+  github_login: string | null;
+  /** Their first name at Google, while `name` is null. */
+  suggested_name?: string;
   is_admin: boolean;
   consented: boolean;
   chatgpt_connected: boolean;
@@ -172,7 +177,7 @@ export type AdminSpend = {
   this_month: Spend;
   all_time: Spend;
   by_model: (Spend & { model: string })[];
-  top_users: (Spend & { login: string; chats: number })[];
+  top_users: (Spend & { name: string; chats: number })[];
   finder: { today: Spend; this_month: Spend; all_time: Spend };
 };
 
@@ -214,61 +219,80 @@ export const getLeaderboard = (harness = "", model = "") =>
 
 /** Who wrote a person's answer; sent only once the puzzle is over. */
 export type Credit = { author: string; year: number; url: string; license: string; license_url: string };
-/** `by` stays null until the answer is turned over. */
-export type GameAnswer = { text: string; by: "person" | "ai" | null; credit?: Credit };
-export type GameReveal = {
-  with_skill: boolean;
-  skill: { name: string; url: string; does: string };
-  model: string;
-  /** The AI's answer to the same question the other way: without the skill if this one had it, or with it. */
-  other_text: string;
-  first_try_rate: number | null;
-};
-export type GamePlay = {
+export type GameSkill = { name: string; url: string; does: string };
+type RoundPlay = {
   question: string;
-  year: number;
-  answers: GameAnswer[];
+  /** Guesses so far. */
   tries: number;
-  max_tries: number;
   elapsed_ms: number;
+  /** Put aside with the clock stopped; the question and answers stay empty until it is started again. */
+  paused: boolean;
   done: boolean;
   found: boolean | null;
-  /** Three for finding the AI first time, down to none when it got away; null until the round is done. */
+  /** Null until the round is done. */
   stars: number | null;
-  reveal: GameReveal | null;
+  max_stars: number;
 };
-/** `play` is null until the player starts the round. */
-export type GameRound = { category: string; play: GamePlay | null };
-/** The current day of Imposter. `result` comes once every round is done. */
+/** `by` stays null until the answer is turned over. */
+export type GameAnswer = { text: string; by: "person" | "ai" | null; credit?: Credit };
+/** Four people and one AI: find the AI. Three stars for the first try, down to none when it got away. */
+export type ImposterPlay = RoundPlay & {
+  kind: "imposter";
+  year: number;
+  answers: GameAnswer[];
+  max_tries: number;
+  reveal: {
+    with_skill: boolean;
+    skill: GameSkill;
+    model: string;
+    /** The AI's answer to the same question the other way: without the skill if this one had it, or with it. */
+    first_try_rate: number | null;
+  } | null;
+};
+/** Two answers by the same AI, one written with a skill. One vote for the better one, which earns no stars. */
+export type BetterPlay = RoundPlay & {
+  kind: "better";
+  answers: { text: string; by: "skill" | "plain" | null }[];
+  /** Where the answer they voted for is; null until they vote. */
+  favorite: number | null;
+  /** `liked_rate` is the share of votes for the answer with the skill; null until enough are in. */
+  reveal: { skill: GameSkill; model: string; liked_rate: number | null } | null;
+};
+export type GamePlay = ImposterPlay | BetterPlay;
+/** `category` and `play` are null until the player starts the round. */
+export type GameRound = { kind: GamePlay["kind"]; category: string | null; play: GamePlay | null };
+/** The current day's rounds. `result` comes once every round is done. */
 export type Game = {
   number: number;
   day: string;
   next_at: string | null;
   streak: number;
   rounds: GameRound[];
-  /** `rank` is the place this result has, or would have, among today's signed-in players. */
-  result: { stars: number; time_ms: number; rank: number } | null;
+  /** `rank` is the place this result has, or would have, in the week among signed-in players. */
+  result: { stars: number; max_stars: number; time_ms: number; rank: number } | null;
 };
 export type GameRow = {
   rank: number;
-  login: string;
-  stars: number;
-  /** Stars per round, in order. */
-  rounds: number[];
-  time_ms: number;
+  name: string;
+  /** This week's. */
+  points: number;
   streak: number;
+  level: string;
   you: boolean;
 };
 export type GameBoard = {
-  number: number;
-  day: string;
-  today: GameRow[];
-  streaks: Pick<GameRow, "rank" | "login" | "streak" | "you">[];
+  days_left: number;
+  /** The top ones, and the player's own with the one above it. */
+  rows: GameRow[];
+  /** The points each level takes, from all weeks together. */
+  levels: { name: string; points: number }[];
 };
 export const getGame = () => request<Game>("/api/game");
 export const startRound = (number: number, round: number) => post<Game>("/api/game/start", { number, round });
-export const guessGame = (number: number, round: number, position: number) =>
-  post<Game>("/api/game/guess", { number, round, position });
+export const pauseRound = (number: number, round: number) => post<Game>("/api/game/pause", { number, round });
+/** `turn` is how many guesses came before this one, so one sent twice counts once. */
+export const guessGame = (number: number, round: number, position: number, turn: number) =>
+  post<Game>("/api/game/guess", { number, round, position, turn });
 export const getGameBoard = () => request<GameBoard>("/api/game/leaderboard");
 
 export const createChat = (b: NewChat) => post<{ id: string }>("/api/chats", b);
@@ -285,14 +309,23 @@ export const devLogin = (login: string) => post<Me>("/auth/dev-login", { login }
 export const chatFileUrl = (id: string, side: Side, path: string) =>
   `/api/chats/${encodeURIComponent(id)}/files/${side}/${path.split("/").map(encodeURIComponent).join("/")}`;
 
+/** The ways to sign in that are set up on this server. */
+export type SignInMethods = { google: boolean; github: boolean; email: boolean };
+export const getSignInMethods = () => request<SignInMethods>("/auth/methods");
+/** Emails a sign-in code. A local stack sends no email and answers with the code. */
+export const sendCode = (email: string) => post<{ local_code?: string }>("/auth/email/send", { email });
+export const enterCode = (code: string) => post<Me>("/auth/email/verify", { code });
+export const setName = (name: string) => post<Me>("/api/me/name", { name });
+
+export const GOOGLE_LOGIN_URL = "/auth/google/login";
 export const GITHUB_LOGIN_URL = "/auth/github/login";
 export const CHATGPT_LOGIN_URL = "/auth/chatgpt/login";
 export const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
 
-/** Sends the browser to GitHub sign-in; the start page restores what was typed in it when the browser is back. */
+/** Sends the browser to sign in; the start page restores what was typed in it afterwards. */
 export function signIn() {
   markSigningIn();
-  window.location.assign(GITHUB_LOGIN_URL);
+  window.location.assign("/signin");
 }
 
 function parse<T>(ev: Event): T | null {

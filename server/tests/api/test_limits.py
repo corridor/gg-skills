@@ -115,7 +115,7 @@ async def test_admin_sees_site_wide_spend_and_top_visitors(make_api, db_session)
             assert body[window]["input_tokens"] == 7_250_000
         assert [m["model"] for m in body["by_model"]] == ["claude-sonnet-5-5"]
         assert body["by_model"][0]["cost_usd"] == pytest.approx(14.5)
-        top = [(u["login"], u["chats"], u["cost_usd"]) for u in body["top_users"]]
+        top = [(u["name"], u["chats"], u["cost_usd"]) for u in body["top_users"]]
         assert top == [("ana", 1, pytest.approx(10.0)), ("vic", 2, pytest.approx(4.0)), ("wes", 1, pytest.approx(0.5))]
 
         usage = (await admin.get("/api/me/usage")).json()

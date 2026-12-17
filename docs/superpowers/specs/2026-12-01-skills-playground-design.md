@@ -315,8 +315,8 @@ setup stays the self-hosting path.
 - Sign in with GitHub. Browsing the leaderboard, skill pages and chat pages needs no
   account.
 - One vote per chat, and only by the person who started it.
-- Votes from GitHub accounts younger than 30 days are stored but don't count toward rankings.
-- Votes on a skill by the owner of the skill's GitHub repo don't count.
+- Every vote counts toward rankings, whoever it is from (changed 2026-12-17; GitHub accounts younger than
+  30 days and the skill's owner were left out before).
 - Per-user daily chat cap (above).
 
 ## Privacy and publishing

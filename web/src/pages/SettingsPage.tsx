@@ -1,15 +1,8 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { useOutletContext } from "react-router";
+import { Link, useOutletContext } from "react-router";
 import type { ShellContext } from "../App";
-import {
-  type AdminSpend,
-  disconnectChatGPT,
-  GITHUB_LOGIN_URL,
-  getAdminSpend,
-  getUsage,
-  type Spend,
-  type Usage,
-} from "../api";
+import { type AdminSpend, disconnectChatGPT, getAdminSpend, getUsage, type Spend, type Usage } from "../api";
+import { NameForm } from "../components/SignInCard";
 
 const nf = new Intl.NumberFormat("en-US");
 // Four decimals: these are metered API costs, and a short chat shouldn't read as $0.00.
@@ -208,9 +201,10 @@ function SiteSpending({ site }: { site: AdminSpend }) {
               </tr>
             </thead>
             <tbody>
-              {site.top_users.map((u) => (
-                <tr key={u.login}>
-                  <td>{u.login}</td>
+              {site.top_users.map((u, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: two people can have one name
+                <tr key={i}>
+                  <td>{u.name}</td>
                   <td className="num-right">{nf.format(u.chats)}</td>
                   <td className="num-right">{nf.format(tokens(u))}</td>
                   <td className="num-right">{usd.format(u.cost_usd)}</td>
@@ -225,20 +219,21 @@ function SiteSpending({ site }: { site: AdminSpend }) {
 }
 
 export function SettingsPage() {
-  const { me, signOut, onDisconnect } = useOutletContext<ShellContext>();
+  const { me, signOut, onDisconnect, refreshMe } = useOutletContext<ShellContext>();
   const usage = useLoad<Usage>(me ? getUsage : null);
   const site = useLoad<AdminSpend>(me?.is_admin ? getAdminSpend : null);
   const [disconnecting, setDisconnecting] = useState(false);
   const [disconnectFailed, setDisconnectFailed] = useState(false);
+  const [renaming, setRenaming] = useState(false);
 
   if (!me) {
     return (
       <div className="settings">
         <h1>Settings</h1>
         <p className="muted">Sign in to see your usage and account.</p>
-        <a className="btn-outlined settings-signin" href={GITHUB_LOGIN_URL}>
-          Sign in with GitHub
-        </a>
+        <Link className="btn-outlined settings-signin" to="/signin" state={{ from: "/settings" }}>
+          Sign in
+        </Link>
       </div>
     );
   }
@@ -263,21 +258,47 @@ export function SettingsPage() {
       <Section id="account-heading" title="Account">
         <div className="settings-row">
           <span className="account-id">
-            <img
-              className="avatar"
-              src={`https://github.com/${encodeURIComponent(me.login)}.png?size=80`}
-              alt=""
-            />
+            {me.github_login ? (
+              <img
+                className="avatar"
+                src={`https://github.com/${encodeURIComponent(me.github_login)}.png?size=80`}
+                alt=""
+              />
+            ) : (
+              <span className="avatar avatar-letter" aria-hidden="true">
+                {me.name?.[0].toUpperCase() ?? "?"}
+              </span>
+            )}
             <span>
-              <strong>{me.login}</strong>
-              <span className="muted"> · GitHub</span>
+              <strong>{me.name ?? "No name yet"}</strong>
+              {me.github_login && (
+                <span className="muted">
+                  {" "}
+                  · {me.github_login === me.name ? "GitHub" : `${me.github_login} on GitHub`}
+                </span>
+              )}
             </span>
             {me.is_admin && <span className="badge">Admin</span>}
           </span>
-          <button type="button" className="btn-outlined" onClick={signOut}>
-            Sign out
-          </button>
+          <span className="settings-buttons">
+            <button type="button" className="btn-outlined" onClick={() => setRenaming(!renaming)}>
+              {renaming ? "Cancel" : "Change name"}
+            </button>
+            <button type="button" className="btn-outlined" onClick={signOut}>
+              Sign out
+            </button>
+          </span>
         </div>
+        {renaming && (
+          <NameForm
+            button="btn-primary settings-save"
+            initial={me.name ?? ""}
+            onSaved={() => {
+              setRenaming(false);
+              refreshMe();
+            }}
+          />
+        )}
         {me.chatgpt_connected && (
           <div className="settings-row">
             <span>ChatGPT connected</span>

@@ -1,17 +1,53 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useOutletContext } from "react-router";
 import type { ShellContext } from "../App";
-import { ApiError, type GameBoard, type GameRow, GITHUB_LOGIN_URL, getGameBoard } from "../api";
-import { Crew, Flame, Star } from "../components/Crew";
-import { clock, days } from "../game";
+import { ApiError, type GameBoard, type GameRow, getGameBoard } from "../api";
+import { Crew, Flame } from "../components/Crew";
+import { Level } from "../components/Level";
+import { days } from "../game";
 
-type BoardRow = Pick<GameRow, "rank" | "login" | "streak" | "you"> & Partial<GameRow>;
+const points = (n: number) => n.toLocaleString("en-US");
+
+const Streak = ({ row }: { row: GameRow }) => (
+  <span className="board-streak">
+    <Flame /> {row.streak}
+    <span className="sr-only"> {row.streak === 1 ? "day" : "days"} in a row</span>
+  </span>
+);
+
+const Player = ({ row }: { row: GameRow }) => (
+  <span className="board-player">
+    <span className="board-name">{row.name}</span>
+    {row.you && <small>You</small>}
+  </span>
+);
+
+/** The week's first three, on their steps. */
+function Podium({ rows }: { rows: GameRow[] }) {
+  return (
+    <ol className="podium">
+      {rows.map((row) => (
+        <li key={row.rank} className={`place-${row.rank}`}>
+          <Player row={row} />
+          <Level name={row.level} />
+          <span className="podium-step">
+            <span className="podium-rank">{row.rank}</span>
+            <span className="board-points">
+              {points(row.points)}
+              <span className="sr-only"> points</span>
+            </span>
+            <Streak row={row} />
+          </span>
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 export function GameLeaderboardPage() {
   const { me, meReady } = useOutletContext<ShellContext>();
   const [board, setBoard] = useState<GameBoard | null>(null);
   const [problem, setProblem] = useState<"none" | "failed" | null>(null);
-  const [tab, setTab] = useState<"today" | "streaks">("today");
 
   const load = useCallback(() => {
     setProblem(null);
@@ -21,31 +57,13 @@ export function GameLeaderboardPage() {
   }, []);
   useEffect(load, [load]);
 
-  const rows: BoardRow[] = board ? (tab === "today" ? board.today : board.streaks) : [];
+  const rest = board?.rows.slice(3) ?? [];
   return (
     <div className="game game-board">
-      <div className="game-question">
+      <header className="board-head">
         <h1>Leaderboard</h1>
-        <p>
-          {tab === "today"
-            ? `${board ? `Imposter #${board.number}. ` : ""}Most stars first, then the fastest time.`
-            : "Most days in a row with all five rounds played."}
-        </p>
-      </div>
-      <fieldset className="appearance-toggle">
-        <legend className="sr-only">Show</legend>
-        {(["today", "streaks"] as const).map((t) => (
-          <button
-            key={t}
-            type="button"
-            className={t === tab ? "appearance-btn active" : "appearance-btn"}
-            aria-pressed={t === tab}
-            onClick={() => setTab(t)}
-          >
-            {t === "today" ? "Today" : "Streaks"}
-          </button>
-        ))}
-      </fieldset>
+        {board && <p>This week{board.days_left > 0 && <span>{days(board.days_left)} left</span>}</p>}
+      </header>
       {problem ? (
         <div className="board-error" role="alert">
           <span>
@@ -61,56 +79,60 @@ export function GameLeaderboardPage() {
         <p className="muted" role="status">
           Loading…
         </p>
-      ) : rows.length === 0 ? (
-        <div className="game-empty">
-          <Crew />
-          <p>
-            {tab === "today" ? "Nobody has finished today's rounds yet." : "No streaks yet."}{" "}
-            <Link to="/">Be the first</Link>
-          </p>
-        </div>
       ) : (
-        <ol className="game-rows">
-          {rows.map((row) => (
-            <li key={row.login} className={row.you ? "you" : undefined}>
-              <span className="game-rank">{row.rank}</span>
-              <span className="game-player">
-                {row.login}
-                {row.you && <small> You</small>}
-                {row.rounds && (
-                  <span className="game-row-streak">
-                    <span className="round-dots" aria-hidden="true">
-                      {row.rounds.map((stars, i) => (
-                        // biome-ignore lint/suspicious/noArrayIndexKey: the dots are rounds
-                        <i key={i} className={`dot-${stars}`} />
-                      ))}
-                    </span>
-                    <Flame /> {days(row.streak)}
+        <>
+          {board.rows.length === 0 ? (
+            <div className="game-empty">
+              <Crew />
+              <p>
+                Nobody is on it yet this week. <Link to="/">Be the first</Link>
+              </p>
+            </div>
+          ) : (
+            <Podium rows={board.rows.slice(0, 3)} />
+          )}
+          {rest.length > 0 && (
+            <ol className="game-rows" start={4}>
+              {rest.map((row, i) => (
+                <li
+                  key={row.rank}
+                  value={row.rank}
+                  className={
+                    [row.you && "you", i > 0 && row.rank > rest[i - 1].rank + 1 && "after-gap"]
+                      .filter(Boolean)
+                      .join(" ") || undefined
+                  }
+                >
+                  <span className="board-rank">{row.rank}</span>
+                  <span className="board-who">
+                    <Player row={row} />
+                    <Level name={row.level} />
                   </span>
-                )}
-              </span>
-              {row.stars === undefined ? (
-                <span className="game-time">
-                  <Flame /> {days(row.streak)}
-                </span>
-              ) : (
-                <>
-                  <span className="game-row-stars">
-                    <Star />
-                    {row.stars}
-                    <span className="sr-only"> stars</span>
+                  <Streak row={row} />
+                  <span className="board-points">
+                    {points(row.points)}
+                    <span className="sr-only"> points</span>
                   </span>
-                  <span className="game-time">{clock(row.time_ms ?? 0)}</span>
-                </>
-              )}
-            </li>
-          ))}
-        </ol>
+                </li>
+              ))}
+            </ol>
+          )}
+          <ul className="levels" aria-label="Levels, and the points each one takes">
+            {board.levels.map((level) => (
+              <li key={level.name}>
+                <Level name={level.name} />
+                {points(level.points)}
+              </li>
+            ))}
+          </ul>
+        </>
       )}
-      {meReady && !me && (
+      {meReady && !me?.name && (
         <p className="game-signin">
-          <a href={GITHUB_LOGIN_URL}>Sign in with GitHub</a> to appear here under your GitHub name. What
-          you've already played in this browser comes with you.
+          <Link to="/signin" state={{ from: "/leaderboard" }}>
+            {me ? "Choose a name" : "Sign in"}
+          </Link>{" "}
+          to join the leaderboard.
         </p>
       )}
     </div>

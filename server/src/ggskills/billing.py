@@ -111,7 +111,8 @@ def _priced(
 
 @dataclass
 class UserSpend:
-    login: str
+    # their GitHub login, or the name they chose
+    name: str
     chats: int
     spend: Spend
 
@@ -120,10 +121,11 @@ async def spend_by_user(
     session: AsyncSession, settings: Settings | None, *, since: datetime | None = None, limit: int = 10
 ) -> list[UserSpend]:
     """The visitors whose Corridor-billed chats cost the most since `since`, most first."""
+    shown_as = func.coalesce(User.login, User.name, "No name")
     query = (
         select(
             Chat.user_id,
-            User.login,
+            shown_as,
             Chat.model_id,
             func.count(func.distinct(Chat.id)),
             func.coalesce(func.sum(GatewayToken.input_tokens), 0),
@@ -133,14 +135,14 @@ async def spend_by_user(
         .join(GatewayToken, GatewayToken.chat_id == Chat.id)
         .join(User, User.id == Chat.user_id)
         .where(Chat.billing == "corridor")
-        .group_by(Chat.user_id, User.login, Chat.model_id)
+        .group_by(Chat.user_id, shown_as, Chat.model_id)
     )
     if since is not None:
         query = query.where(Chat.created_at >= since)
     table = prices(settings)
     by_user: dict[uuid.UUID, UserSpend] = {}
-    for user_id, login, model_id, chats, tokens_in, cache_read, tokens_out in (await session.execute(query)).all():
-        row = by_user.setdefault(user_id, UserSpend(login, 0, Spend()))
+    for user_id, name, model_id, chats, tokens_in, cache_read, tokens_out in (await session.execute(query)).all():
+        row = by_user.setdefault(user_id, UserSpend(name, 0, Spend()))
         row.chats += int(chats)  # a chat runs one model, so its count isn't split across rows
         row.spend.add(_priced(model_id, tokens_in, cache_read, tokens_out, table))
     return sorted(by_user.values(), key=lambda u: -u.spend.cost_usd)[:limit]

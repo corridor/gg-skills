@@ -353,7 +353,7 @@ export function Composer({
         rows={2}
         placeholder={
           signedOut
-            ? "Sign in with GitHub to start finding the best skills for your task"
+            ? "Sign in to start finding the best skills for your task"
             : "Describe the task you want an agent to do"
         }
         value={task}

@@ -25,6 +25,17 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:5173"
     github_client_id: str = ""
     github_client_secret: str = ""
+    # sign-in with Google; off without a client ID
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    # sign-in with a code by email, through any SMTP server; off without a host
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    email_from: str = ""
+    # codes sent to everyone together per 24 hours, so nobody can run up a mail bill
+    email_codes_per_day: int = 500
     dev_login: bool = False
     max_concurrent_chats: int = 4
     daily_spend_ceiling_usd: float = 50.0
@@ -75,6 +86,12 @@ class Settings(BaseSettings):
     siwc_resource: str = "https://api.openai.com/v1"
     # a Fernet key; required when siwc_enabled, since visitors' ChatGPT tokens are stored encrypted with it
     token_encryption_key: str = ""
+
+    @model_validator(mode="after")
+    def validate_email(self) -> Self:
+        if self.smtp_host and "@" not in self.email_from:
+            raise ValueError("GGSKILLS_EMAIL_FROM must be an address when GGSKILLS_SMTP_HOST is set")
+        return self
 
     @model_validator(mode="after")
     def validate_siwc(self) -> Self:

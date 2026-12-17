@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from ggskills.chats.rules import (
@@ -6,7 +6,6 @@ from ggskills.chats.rules import (
     SideOutcome,
     classify_outcome,
     classify_single,
-    is_counted,
     mask_skill,
     name_leaked,
     result_from_vote,
@@ -69,52 +68,6 @@ def test_classify_single_side():
 def test_sides_for_mode():
     assert sides_for("test") == ("a", "b")
     assert sides_for("use") == ("a",)
-
-
-def test_is_counted():
-    old = NOW - timedelta(days=400)
-    # a 10-day-old account
-    assert not is_counted(
-        skill_loaded=True,
-        voter_github_created_at=NOW - timedelta(days=10),
-        voter_login="someone",
-        skill_repo="anthropics/skills",
-        now=NOW,
-    )
-    # the repo owner, compared case-insensitively
-    assert not is_counted(
-        skill_loaded=True,
-        voter_github_created_at=old,
-        voter_login="anthropics",
-        skill_repo="anthropics/skills",
-        now=NOW,
-    )
-    assert not is_counted(
-        skill_loaded=True,
-        voter_github_created_at=old,
-        voter_login="Anthropics",
-        skill_repo="anthropics/skills",
-        now=NOW,
-    )
-    # the skill didn't load, or nobody knows whether it did
-    assert not is_counted(
-        skill_loaded=False, voter_github_created_at=old, voter_login="someone", skill_repo="anthropics/skills", now=NOW
-    )
-    assert not is_counted(
-        skill_loaded=None, voter_github_created_at=old, voter_login="someone", skill_repo="anthropics/skills", now=NOW
-    )
-    # an ordinary 400-day-old account
-    assert is_counted(
-        skill_loaded=True, voter_github_created_at=old, voter_login="someone", skill_repo="anthropics/skills", now=NOW
-    )
-    # exactly 30 days old is old enough
-    assert is_counted(
-        skill_loaded=True,
-        voter_github_created_at=NOW - timedelta(days=30),
-        voter_login="someone",
-        skill_repo="anthropics/skills",
-        now=NOW,
-    )
 
 
 def test_visible_events_hides_until_reveal():

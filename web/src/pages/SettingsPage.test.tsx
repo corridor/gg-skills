@@ -12,7 +12,8 @@ const spend = (cost_usd: number, input_tokens = 1000): Spend => ({
   cost_usd,
 });
 const me = (is_admin: boolean): Me => ({
-  login: "ana",
+  name: "ana",
+  github_login: "ana",
   is_admin,
   consented: true,
   chatgpt_connected: false,
@@ -84,7 +85,7 @@ describe("SettingsPage", () => {
         this_month: spend(30),
         all_time: spend(40),
         by_model: [{ model: "gemini-4-neon", ...spend(40, 2_000_000) }],
-        top_users: [{ login: "vic", chats: 3, ...spend(7.5) }],
+        top_users: [{ name: "vic", chats: 3, ...spend(7.5) }],
         finder: { today: spend(0.0031), this_month: spend(0.25), all_time: spend(0.5) },
       },
     );

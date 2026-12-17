@@ -37,7 +37,8 @@ async def test_dev_login_then_me(make_api, db_session):
         set_cookie = r.headers["set-cookie"].lower()
         assert "samesite=lax" in set_cookie and "httponly" in set_cookie
         assert (await c.get("/api/me")).json() == {
-            "login": "alice",
+            "name": "alice",
+            "github_login": "alice",
             "is_admin": False,
             "consented": False,
             "chatgpt_connected": False,
@@ -45,7 +46,8 @@ async def test_dev_login_then_me(make_api, db_session):
         }
         assert (await c.post("/api/me/consent")).status_code == 204
         assert (await c.get("/api/me")).json() == {
-            "login": "alice",
+            "name": "alice",
+            "github_login": "alice",
             "is_admin": False,
             "consented": True,
             "chatgpt_connected": False,
@@ -55,7 +57,8 @@ async def test_dev_login_then_me(make_api, db_session):
         assert (await c.get("/api/me")).status_code == 401
         # signing in again finds the same user
         assert (await c.post("/auth/dev-login", json={"login": "alice"})).json() == {
-            "login": "alice",
+            "name": "alice",
+            "github_login": "alice",
             "is_admin": False,
             "consented": True,
             "chatgpt_connected": False,
@@ -112,7 +115,8 @@ async def test_github_login_and_callback(make_api, db_session):
         assert r.headers["location"] == PUBLIC_URL
         assert github.codes == ["c2"]
         assert (await c.get("/api/me")).json() == {
-            "login": "octocat",
+            "name": "octocat",
+            "github_login": "octocat",
             "is_admin": False,
             "consented": False,
             "chatgpt_connected": False,
@@ -125,7 +129,7 @@ async def test_github_login_and_callback(make_api, db_session):
         r = await c.get("/auth/github/login")
         state = parse_qs(urlsplit(r.headers["location"]).query)["state"][0]
         assert (await c.get("/auth/github/callback", params={"code": "c3", "state": state})).status_code == 302
-        assert (await c.get("/api/me")).json()["login"] == "octocat2"
+        assert (await c.get("/api/me")).json()["github_login"] == "octocat2"
     users = (await db_session.scalars(select(User).where(User.github_id == 583231))).all()
     assert [(u.login, u.github_created_at) for u in users] == [("octocat2", created)]
 
@@ -189,5 +193,5 @@ async def test_github_login_signs_in_the_local_tester_without_a_github_app(make_
         assert "github.com" not in r.headers["location"]
         me = await c.get("/api/me")
         assert me.status_code == 200
-        assert me.json()["login"] == "local-tester"
+        assert me.json()["github_login"] == "local-tester"
         assert me.json()["is_admin"] is True  # the developer: no daily limits

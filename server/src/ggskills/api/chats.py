@@ -30,7 +30,6 @@ from ggskills.chats.files import FileStore
 from ggskills.chats.rules import (
     Mode,
     Side,
-    is_counted,
     mask_skill,
     result_from_vote,
     skill_name_pattern,
@@ -454,18 +453,11 @@ def router(
                 return error_response(403, "not_owner")
             if chat.mode != "test" or chat.status != "ready" or chat.vote is not None:
                 return error_response(409, "not_votable")
-            version = await session.get_one(SkillVersion, chat.skill_version_id)
-            skill = await session.get_one(Skill, version.skill_id)
             chat.vote = body.choice
             chat.result = result_from_vote(body.choice, cast(Side, chat.skill_side))
             chat.result_source = "vote"
-            chat.counted = is_counted(
-                skill_loaded=chat.skill_loaded,
-                voter_github_created_at=user.github_created_at,
-                voter_login=user.login,
-                skill_repo=skill.repo,
-                now=datetime.now(UTC),
-            )
+            # every vote counts, whoever it's from; without the skill loaded there was nothing to rate
+            chat.counted = chat.skill_loaded is True
             chat.status = "voted"
             # the chat is over: ask the worker holding its sandboxes to shut them down
             await session.merge(ChatClosure(chat_id=chat.id))

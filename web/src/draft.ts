@@ -3,7 +3,7 @@ import type { Mode, Skill } from "./api";
 export type Where = "server" | "local";
 
 /**
- * What the visitor has typed and chosen in the start page's composer. It is kept for the trip to GitHub sign-in and
+ * What the visitor has typed and chosen in the start page's composer. It is kept for the trip to sign-in and
  * back, so nobody has to type their task twice because they weren't signed in yet.
  */
 export type Draft = {

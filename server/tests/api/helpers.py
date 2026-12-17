@@ -11,9 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ggskills.api.app import create_app
 from ggskills.api.auth import GitHubUser
+from ggskills.api.signin import GoogleOAuth
 from ggskills.config import Settings
 from ggskills.db.models import Chat, ChatEvent, Skill, SkillVersion, User
 from ggskills.finder.agent import SkillFinder
+from ggskills.mail import Mailer
 from ggskills.moderation import ModerationResult
 from ggskills.siwc.oauth import SIWCClient
 
@@ -97,6 +99,8 @@ class Api:
         moderator: FakeModerator | None = None,
         files: MemoryFileStore | None = None,
         github: FakeGitHub | None = None,
+        google: GoogleOAuth | None = None,
+        mailer: Mailer | None = None,
         siwc: SIWCClient | None = None,
         finder: SkillFinder | None = None,
     ) -> None:
@@ -106,7 +110,15 @@ class Api:
         self.github = github or FakeGitHub()
         self.finder = finder
         self.app = create_app(
-            self.settings, sessionmaker, self.moderator, self.files, self.github, siwc_client=siwc, skill_finder=finder
+            self.settings,
+            sessionmaker,
+            self.moderator,
+            self.files,
+            self.github,
+            google_oauth=google,
+            mailer=mailer,
+            siwc_client=siwc,
+            skill_finder=finder,
         )
 
     def client(self) -> httpx.AsyncClient:

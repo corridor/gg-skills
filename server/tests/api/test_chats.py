@@ -254,7 +254,7 @@ async def test_vote_rules(make_api, db_session):
     assert chat.counted is True
 
 
-async def test_vote_counted_only_by_rules(make_api, db_session):
+async def test_every_vote_counts_if_the_skill_was_used(make_api, db_session):
     api = make_api()
     async with api.signed_in("acme-owner") as c:
         user = await user_by_login(db_session, "acme-owner")
@@ -263,7 +263,7 @@ async def test_vote_counted_only_by_rules(make_api, db_session):
         r = await c.post(f"/api/chats/{chat.id}/vote", json={"choice": "bad"})
     assert r.json()["reveal"]["outcome"] == 'That counts as a tie, and as "both bad".'
     await db_session.refresh(chat)
-    assert (chat.result, chat.counted) == ("bad", False)  # the repo owner's own vote
+    assert (chat.result, chat.counted) == ("bad", True)  # the repo owner's too
 
 
 @pytest.mark.parametrize(
