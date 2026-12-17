@@ -1,8 +1,14 @@
+import base64
+import hashlib
 from datetime import UTC, datetime, timedelta
-from urllib.parse import parse_qs, urlsplit
+from typing import Any
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 import httpx
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
 from pydantic import ValidationError
 from sqlalchemy import func, select, update
 
@@ -26,11 +32,19 @@ class FakeMailer:
 class FakeGoogle:
     def __init__(self, user: GoogleUser) -> None:
         self.user = user
+        self.error: Exception | None = None
+        self.verifiers: list[str] = []
 
-    def authorize_url(self, state: str) -> str:
+    async def authorize_url(self, state: str, verifier: str) -> str:
+        if self.error:
+            raise self.error
+        self.verifiers.append(verifier)
         return f"https://google.test/auth?state={state}"
 
-    async def get_user(self, code: str) -> GoogleUser:
+    async def get_user(self, code: str, verifier: str) -> GoogleUser:
+        if self.error:
+            raise self.error
+        self.verifiers.append(verifier)
         return self.user
 
 
@@ -225,22 +239,123 @@ async def test_chats_and_votes_work_without_github(make_api, db_session):
         assert chat.counted is True
 
 
-async def test_google_client_talks_to_google():
-    seen: list[httpx.Request] = []
+@pytest.mark.docker
+async def test_each_google_sign_in_proves_it_began_in_this_browser(make_api):
+    google = FakeGoogle(GoogleUser("g1", "ann@example.com", "Ann"))
+    async with make_api(google=google).client() as c:
+        await through(c, "google")
+        await through(c, "google")
+    first, first_back, second, second_back = google.verifiers
+    assert first == first_back and second == second_back and first != second
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        if request.url.host == "oauth2.googleapis.com":
-            return httpx.Response(200, json={"access_token": "ya29"})
-        verified = len(seen) <= 2
-        return httpx.Response(
-            200, json={"sub": "42", "email": "Ann@Example.com", "email_verified": verified, "given_name": "Ann"}
-        )
 
-    client = GoogleOAuthClient("cid", "secret", "http://web.test/auth/google/callback", httpx.MockTransport(handler))
-    query = parse_qs(urlsplit(client.authorize_url("s1")).query)
-    assert (query["client_id"], query["state"], query["scope"]) == (["cid"], ["s1"], ["openid email profile"])
-    assert await client.get_user("code") == GoogleUser("42", "ann@example.com", "Ann")
-    assert seen[1].headers["authorization"] == "Bearer ya29"
+@pytest.mark.docker
+@pytest.mark.parametrize("error", [httpx.ConnectError("down"), jwt.InvalidAudienceError("not ours"), KeyError("sub")])
+async def test_google_sign_in_that_is_down_or_says_something_odd(make_api, error):
+    google = FakeGoogle(GoogleUser("g1", "ann@example.com", "Ann"))
+    async with make_api(google=google).client() as c:
+        login = await c.get("/auth/google/login")
+        state = parse_qs(urlsplit(login.headers["location"]).query)["state"][0]
+        google.error = error
+        for r in (
+            await c.get("/auth/google/callback", params={"code": "c", "state": state}),
+            await c.get("/auth/google/login"),
+        ):
+            assert (r.status_code, r.json()["error"]) == (502, "google_unavailable")
+        assert (await c.get("/api/me")).status_code == 401
+
+
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+class Issuer:
+    """An OpenID Connect provider, like Google or a service in front of it."""
+
+    def __init__(self, url: str, *, secret: str | None = "secret", **claims: Any) -> None:
+        self.url = url
+        self.secret = secret
+        self.claims = claims
+        self.key = KEY
+        self.challenge = ""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/openid-configuration":
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": "https://issuer.test",
+                    "authorization_endpoint": f"{self.url}/authorize",
+                    "token_endpoint": f"{self.url}/token",
+                    "jwks_uri": f"{self.url}/keys",
+                },
+            )
+        if request.url.path == "/keys":
+            public = RSAAlgorithm.to_jwk(KEY.public_key(), as_dict=True)
+            return httpx.Response(200, json={"keys": [public | {"kid": "k1", "use": "sig", "alg": "RS256"}]})
+        form = dict(parse_qsl(request.content.decode(), keep_blank_values=True))
+        sent = base64.urlsafe_b64encode(hashlib.sha256(form["code_verifier"].encode()).digest()).decode().rstrip("=")
+        asked = (form["client_id"], form.get("client_secret"), form["code"], sent)
+        if asked != ("cid", self.secret, "code", self.challenge):
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        now = datetime.now(UTC)
+        claims = {"iss": "https://issuer.test", "aud": "cid", "iat": now, "exp": now + timedelta(minutes=5)}
+        token = jwt.encode(claims | self.claims, self.key, algorithm="RS256", headers={"kid": "k1"})
+        return httpx.Response(200, json={"access_token": "t", "token_type": "Bearer", "id_token": token})
+
+
+async def ask(issuer: Issuer, verifier: str = "v" * 43) -> GoogleUser:
+    client = GoogleOAuthClient(
+        issuer.url, "cid", issuer.secret or "", "https://web.test/auth/google/callback", httpx.MockTransport(issuer)
+    )
+    query = {k: v for k, [v] in parse_qs(urlsplit(await client.authorize_url("s1", "v" * 43)).query).items()}
+    issuer.challenge = query.pop("code_challenge")
+    assert query == {
+        "client_id": "cid",
+        "redirect_uri": "https://web.test/auth/google/callback",
+        "response_type": "code",
+        "scope": "openid email profile",
+        "state": "s1",
+        "code_challenge_method": "S256",
+    }
+    return await client.get_user("code", verifier)
+
+
+ANN = {"sub": "42", "email": "Ann@Example.com", "email_verified": True}
+
+
+async def test_google_says_who_someone_is():
+    assert await ask(Issuer("https://issuer.test", **ANN, given_name="Ann")) == GoogleUser(
+        "42", "ann@example.com", "Ann"
+    )
+    # a service in front of Google marks Google's ID and gives only a full name: it is the same account
+    ann = ANN | {"sub": "google:42"}
+    assert await ask(Issuer("https://issuer.test", **ann, name="Ann Lee")) == GoogleUser("42", "ann@example.com", "Ann")
+    # a service that knows us by our address alone gives us no secret, and must be sent none
+    assert (await ask(Issuer("https://issuer.test", secret=None, **ann))).id == "42"
     # an address Google hasn't checked is nobody's
-    assert (await client.get_user("code")).email is None
+    assert await ask(Issuer("https://issuer.test", **ANN | {"email_verified": False})) == GoogleUser("42", None, "")
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [
+        {"aud": "someone else"},
+        {"iss": "https://other.test"},
+        {"exp": datetime(2026, 1, 1, tzinfo=UTC)},
+        {"sub": ""},
+    ],
+)
+async def test_a_reply_that_is_not_for_us_signs_nobody_in(claims):
+    with pytest.raises((jwt.PyJWTError, ValueError)):
+        await ask(Issuer("https://issuer.test", **ANN | claims))
+
+
+async def test_a_reply_nobody_signed_or_began_signs_nobody_in():
+    forged = Issuer("https://issuer.test", **ANN)
+    forged.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    with pytest.raises(jwt.InvalidSignatureError):
+        await ask(forged)
+    with pytest.raises(httpx.HTTPStatusError):
+        await ask(Issuer("https://issuer.test", **ANN), verifier="w" * 43)
+    with pytest.raises(ValueError, match="issuer"):
+        await ask(Issuer("https://pretender.test", **ANN))

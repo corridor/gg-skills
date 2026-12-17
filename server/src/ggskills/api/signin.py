@@ -1,5 +1,6 @@
 """Signing in without GitHub: with Google, or with a code sent by email."""
 
+import base64
 import hashlib
 import hmac
 import logging
@@ -13,6 +14,7 @@ from typing import Any, Protocol
 from urllib.parse import urlencode
 
 import httpx
+import jwt
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
@@ -37,11 +39,13 @@ from ggskills.mail import Mailer
 log = logging.getLogger(__name__)
 
 SESSION_CODE = "email_code"
+SESSION_VERIFIER = "google_verifier"
 CODE_LIFETIME = timedelta(minutes=10)
 CODE_TRIES = 5
 CODES_PER_ADDRESS_PER_HOUR = 5
 MAX_NAME_CHARS = 24
 NO_STORE = {"Cache-Control": "private, no-store"}
+GOOGLE_ERRORS = (httpx.HTTPError, jwt.PyJWTError, AttributeError, KeyError, TypeError, ValueError)
 _ADDRESS = re.compile(r"[^\s@<>()\[\],;:\\\"]+@[^\s@<>()\[\],;:\\\"]+\.[^\s@<>()\[\],;:\\\".]{2,}")
 
 
@@ -54,54 +58,90 @@ class GoogleUser:
 
 
 class GoogleOAuth(Protocol):
-    def authorize_url(self, state: str) -> str: ...
+    async def authorize_url(self, state: str, verifier: str) -> str: ...
 
-    async def get_user(self, code: str) -> GoogleUser: ...
+    async def get_user(self, code: str, verifier: str) -> GoogleUser: ...
 
 
 class GoogleOAuthClient:
-    """Google's web OAuth flow, for who someone is and nothing else of theirs."""
-
-    AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
-    TOKEN_URL = "https://oauth2.googleapis.com/token"
-    USER_URL = "https://openidconnect.googleapis.com/v1/userinfo"
+    """OpenID Connect with Google, or with a service that signs people in with Google for us. For who someone is, and
+    nothing else of theirs."""
 
     def __init__(
-        self, client_id: str, client_secret: str, redirect_uri: str, transport: httpx.AsyncBaseTransport | None = None
+        self,
+        issuer: str,
+        client_id: str,
+        client_secret: str,
+        redirect_uri: str,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        self.issuer = issuer.rstrip("/")
         self.client_id = client_id
         self.client_secret = client_secret
         self.redirect_uri = redirect_uri
         self.transport = transport
 
-    def authorize_url(self, state: str) -> str:
+    def _http(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=self.transport, timeout=10.0)
+
+    async def _get(self, client: httpx.AsyncClient, url: str) -> dict[str, Any]:
+        r = await client.get(url)
+        r.raise_for_status()
+        return r.json()
+
+    async def _addresses(self, client: httpx.AsyncClient) -> dict[str, Any]:
+        found = await self._get(client, f"{self.issuer}/.well-known/openid-configuration")
+        if found["issuer"] != self.issuer:
+            raise ValueError("the sign-in service names another issuer")
+        return found
+
+    async def authorize_url(self, state: str, verifier: str) -> str:
+        async with self._http() as client:
+            addresses = await self._addresses(client)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
         query = {
             "client_id": self.client_id,
             "redirect_uri": self.redirect_uri,
             "response_type": "code",
             "scope": "openid email profile",
             "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
         }
-        return f"{self.AUTHORIZE_URL}?{urlencode(query)}"
+        return f"{addresses['authorization_endpoint']}?{urlencode(query)}"
 
-    async def get_user(self, code: str) -> GoogleUser:
-        async with httpx.AsyncClient(transport=self.transport, timeout=10.0) as client:
-            r = await client.post(
-                self.TOKEN_URL,
-                data={
-                    "client_id": self.client_id,
-                    "client_secret": self.client_secret,
-                    "code": code,
-                    "grant_type": "authorization_code",
-                    "redirect_uri": self.redirect_uri,
-                },
-            )
+    async def get_user(self, code: str, verifier: str) -> GoogleUser:
+        async with self._http() as client:
+            addresses = await self._addresses(client)
+            form = {
+                "client_id": self.client_id,
+                "code": code,
+                "code_verifier": verifier,
+                "grant_type": "authorization_code",
+                "redirect_uri": self.redirect_uri,
+            }
+            if self.client_secret:
+                form["client_secret"] = self.client_secret
+            r = await client.post(addresses["token_endpoint"], data=form)
             r.raise_for_status()
-            r = await client.get(self.USER_URL, headers={"Authorization": f"Bearer {r.json()['access_token']}"})
-            r.raise_for_status()
-            body = r.json()
-        email = address(str(body.get("email") or "")) if body.get("email_verified") is True else None
-        return GoogleUser(id=str(body["sub"]), email=email, first_name=str(body.get("given_name") or ""))
+            token = r.json()["id_token"]
+            keys = jwt.PyJWKSet.from_dict(await self._get(client, addresses["jwks_uri"]))
+        claims = jwt.decode(
+            token,
+            keys[jwt.get_unverified_header(token)["kid"]],
+            algorithms=["RS256"],
+            issuer=self.issuer,
+            audience=self.client_id,
+            leeway=60,
+            options={"require": ["iss", "aud", "exp", "sub"]},
+        )
+        # a service in front of Google says whose ID it is
+        google_id = claims["sub"].removeprefix("google:")
+        if not google_id:
+            raise ValueError("no Google ID")
+        email = address(str(claims.get("email") or "")) if claims.get("email_verified") is True else None
+        first_name = str(claims.get("given_name") or claims.get("name") or "").split(" ")[0]
+        return GoogleUser(id=google_id, email=email, first_name=first_name)
 
 
 def address(raw: str) -> str | None:
@@ -170,6 +210,10 @@ def router(
         if user.name is None and suggested_name:
             request.session[SESSION_SUGGESTED_NAME] = suggested_name[:MAX_NAME_CHARS]
 
+    def google_unavailable(exc: Exception) -> Response:
+        log.warning("Google sign-in failed: %s", type(exc).__name__)
+        return error_response(502, "google_unavailable")
+
     def back_from_google(user: User) -> Response:
         """Home, by way of the sign-in page if they have no name yet: it asks for one, then goes on."""
         home = settings.public_url
@@ -194,24 +238,34 @@ def router(
                 user = await google_account(session, GoogleUser("local", None, "Local"))
                 await finish(request, session, user, "Local")
             return back_from_google(user)
-        state = secrets.token_urlsafe(32)
+        state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        try:
+            url = await google.authorize_url(state, verifier)
+        except GOOGLE_ERRORS as exc:
+            return google_unavailable(exc)
         request.session[SESSION_STATE] = state
-        return RedirectResponse(google.authorize_url(state), status_code=302)
+        request.session[SESSION_VERIFIER] = verifier
+        return RedirectResponse(url, status_code=302)
 
     @r.get("/auth/google/callback")
     async def google_callback(request: Request, code: str = "", state: str = "", error: str = "") -> Response:
         expected = request.session.pop(SESSION_STATE, None)
+        verifier = request.session.pop(SESSION_VERIFIER, None)
         if google is None:
             return error_response(404, "not_set_up")
         if error:  # e.g. the visitor declined on Google
             return RedirectResponse(settings.public_url, status_code=302)
-        if not code or not isinstance(expected, str) or not hmac.compare_digest(state.encode(), expected.encode()):
+        if (
+            not code
+            or not isinstance(expected, str)
+            or not isinstance(verifier, str)
+            or not hmac.compare_digest(state.encode(), expected.encode())
+        ):
             return error_response(400, "bad_oauth_state")
         try:
-            person = await google.get_user(code)
-        except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
-            log.warning("Google sign-in failed: %s", type(exc).__name__)
-            return error_response(502, "google_unavailable")
+            person = await google.get_user(code, verifier)
+        except GOOGLE_ERRORS as exc:
+            return google_unavailable(exc)
         async with sessionmaker() as session:
             user = await google_account(session, person)
             await finish(request, session, user, person.first_name)

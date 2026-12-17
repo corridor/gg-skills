@@ -179,7 +179,7 @@ For a shared deployment:
 - set `GGSKILLS_DEV_LOGIN=false`;
 - set `GGSKILLS_PUBLIC_URL`;
 - create a GitHub OAuth app with the callback `/auth/github/callback`, and set `GGSKILLS_GITHUB_CLIENT_ID` and `GGSKILLS_GITHUB_CLIENT_SECRET`. Sign-in asks GitHub only for the `user:email` permission, which it uses to recognize admins;
-- for sign-in with Google, create an OAuth client (a web application) in Google Cloud with the redirect address `/auth/google/callback` on your public URL, and set `GGSKILLS_GOOGLE_CLIENT_ID` and `GGSKILLS_GOOGLE_CLIENT_SECRET`. It asks only for the name and email address;
+- for sign-in with Google, create an OAuth client (a web application) in Google Cloud with the redirect address `/auth/google/callback` on your public URL, and set `GGSKILLS_GOOGLE_CLIENT_ID` and `GGSKILLS_GOOGLE_CLIENT_SECRET`. It asks only for the name and email address. To go through an OpenID Connect service that signs people in with Google for you, set `GGSKILLS_GOOGLE_ISSUER` to its address and use the client ID it gave you, and the secret if there is one;
 - for sign-in with an email code, set `GGSKILLS_SMTP_HOST`, `GGSKILLS_SMTP_PORT`, `GGSKILLS_SMTP_USER`, `GGSKILLS_SMTP_PASSWORD`, and `GGSKILLS_EMAIL_FROM` to any mail service that sends from your domain. At most `GGSKILLS_EMAIL_CODES_PER_DAY` codes go out per 24 hours.
 
 A way to sign in that isn't set up isn't shown.

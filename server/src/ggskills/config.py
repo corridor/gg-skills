@@ -25,7 +25,8 @@ class Settings(BaseSettings):
     public_url: str = "http://localhost:5173"
     github_client_id: str = ""
     github_client_secret: str = ""
-    # sign-in with Google; off without a client ID
+    # sign-in with Google, or with a service that does it for us; off without a client ID
+    google_issuer: str = "https://accounts.google.com"
     google_client_id: str = ""
     google_client_secret: str = ""
     # sign-in with a code by email, through any SMTP server; off without a host

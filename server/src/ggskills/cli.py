@@ -114,6 +114,7 @@ def api_cmd(
     google = None
     if settings.google_client_id:
         google = GoogleOAuthClient(
+            settings.google_issuer,
             settings.google_client_id,
             settings.google_client_secret,
             redirect_uri=f"{settings.public_url.rstrip('/')}/auth/google/callback",
