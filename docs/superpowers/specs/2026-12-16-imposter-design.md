@@ -50,8 +50,14 @@ because it gave the skill away before the vote.
 - **Fair data:** the same AI and the same prompt on both sides, a random order per player, and a skill that fits the
   task. A preference near 50% means the skill made no difference. `ggskills game results` lists both games.
 - **Picking rounds:** a pair whose two answers read the same is dropped, because there is nothing to vote on; which of
-  the two is better is never a reason to keep or drop one. Both answers are under about 75 words, and Imposter's five
-  add up to about 22 lines on a phone, so a round fits the screen.
+  the two is better is never a reason to keep or drop one. Both answers are under about 100 words, and Imposter's five
+  add up to about 22 lines on a phone, so a round fits the screen; only rounds with code may scroll a little. Imposter's
+  question and its four people are chosen before any AI answer is seen.
+- **Code:** in a question or an answer, lines between ``` are shown as code with colors, and `words` as code in their
+  sentence. Code in a question has line numbers, because reviews point at lines.
+- **Skills (from 2026-12-17):** few skills with several questions each, because one question says little about a skill.
+  Imposter uses humanizer and stop-slop. Pick your partner uses karpathy-guidelines, ponytail, caveman, caveman-review,
+  receiving-code-review and error-message-writer, each on the kind of task it is made for.
 - **Pausing:** any round can be put aside. Its clock stops and its text is hidden until it is picked up again.
 - **Layouts:** phones get one column with the button at the bottom. Desktops get the question and button beside
   Imposter's answers, and the two answers of Pick your partner side by side. Colors, type and cards are the same.
@@ -228,9 +234,13 @@ not the game.
 
 ## How it works
 
-- **`game_puzzles`**: number and day (both unique), question, year, the four human answers with their credits, the skill,
-  and both AI answers.
+- **`game_puzzles`**: number, day and round, question, year, the four human answers with their credits, the skill, the
+  prompt, and both AI answers.
 - **`game_players`** and **`game_plays`**: a browser or a user, and their version, order, guesses and times per puzzle.
+- **`game_events`**: every start, pause, resume and guess, with its time. Rows are only added.
+- **History is kept for good.** A question that was shown is never edited or deleted. A day taken off the schedule is
+  marked `retired_at` and keeps its plays, and Postgres refuses to delete a question someone has played. When a browser's
+  player joins a user's, rounds both had played stay with the browser's and are left out of the results.
 - **The player** is a random id in the existing signed cookie. Signing in currently clears that cookie, so the id must
   be carried over.
 - **API**: the current game, start, guess, and the leaderboard. Before a play ends, nothing sent marks the AI, names the

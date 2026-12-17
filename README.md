@@ -114,11 +114,12 @@ Puzzles live only in Postgres. Never commit them: this repository is public, and
 cd server
 uv run --env-file ../.env ggskills game add days.json --start 2026-12-17  # or - to read standard input
 uv run --env-file ../.env ggskills game list
-uv run --env-file ../.env ggskills game remove 12                            # only before its day
+uv run --env-file ../.env ggskills game remove 12 13                         # off the schedule; nothing is deleted
 uv run --env-file ../.env ggskills game results                              # finds and votes, per skill
 ```
 
 - **The file** is a JSON list of days. A day is a list of two to five rounds with the fields of `NewPuzzle` in `server/src/ggskills/game/store.py`, each with its own skill and category. A round's `kind` is `imposter` (the default), or `better` for Pick your partner, which has no `humans`, `year`, or source. Each day takes the next free date.
+- **The history** is never edited or deleted. `game_puzzles` holds each question with every answer and the `prompt` the AI answers came from, `game_plays` what each player was shown and picked, and `game_events` every start, pause, resume and guess with its time. To change a question, remove its day and add a new one. A day can be removed until someone finishes a round of it, and players never lose points.
 - **Days** change at 00:00 UTC. When games run out, the last one stays up.
 - **The leaderboard** lists signed-in players by the name they chose, or their GitHub name. Anyone can play without signing in, and is asked to sign in once the day is done; what they played comes along.
 - **Signing in** takes Google, GitHub, or a code sent by email. The same address through Google or a code is one account. Adding GitHub later keeps the account.

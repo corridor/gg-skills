@@ -6,12 +6,16 @@ from datetime import date, datetime, timedelta
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import AfterValidator, BaseModel, Field, HttpUrl, TypeAdapter, model_validator
-from sqlalchemy import case, delete, func, or_, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ggskills.db.models import GamePlay, GamePlayer, GamePuzzle, User
+from ggskills.db.models import GameEvent, GamePlay, GamePlayer, GamePuzzle, User
 from ggskills.game import rules
+
+_ON_SCHEDULE = GamePuzzle.retired_at.is_(None)
+# a round someone had already played when they played it again in a browser says nothing about the skill
+_FIRST_GO = GamePlay.player_id.not_in(select(GamePlayer.id).where(GamePlayer.joined_to.is_not(None)))
 
 
 class HumanAnswer(BaseModel):
@@ -37,6 +41,7 @@ class NewPuzzle(BaseModel):
     skill_url: HttpUrl
     skill_does: str = Field(min_length=1)
     model: str = Field(min_length=1)
+    prompt: str | None = Field(default=None, min_length=1)
     ai_with_skill: str = Field(min_length=1)
     ai_without_skill: str = Field(min_length=1)
 
@@ -67,7 +72,8 @@ NewDays = TypeAdapter(list[NewDay])
 
 async def add_days(session: AsyncSession, days: list[list[NewPuzzle]], start: date) -> list[GamePuzzle]:
     """Puts the days one after another, from `start` or the day after the last one, whichever is later."""
-    number, last = (await session.execute(select(func.max(GamePuzzle.number), func.max(GamePuzzle.day)))).one()
+    number = await session.scalar(select(func.max(GamePuzzle.number)))
+    last = await session.scalar(select(func.max(GamePuzzle.day)).where(_ON_SCHEDULE))
     first = max(start, last + timedelta(days=1)) if last else start
     rows = [
         GamePuzzle(
@@ -81,13 +87,29 @@ async def add_days(session: AsyncSession, days: list[list[NewPuzzle]], start: da
     return rows
 
 
+async def retire_day(session: AsyncSession, number: int, now: datetime) -> None:
+    """Takes a day off the schedule, unless that would cost someone their points. Its questions, answers and plays stay
+    for the record."""
+    rounds = await rounds_of(session, number)
+    if not rounds or rounds[0].retired_at is not None:
+        raise ValueError(f"no game #{number}")
+    if rounds[0].day < now.date():
+        raise ValueError(f"game #{number} is over")
+    ids = [p.id for p in rounds]
+    if await session.scalar(select(func.count()).where(GamePlay.puzzle_id.in_(ids), GamePlay.finished_at.is_not(None))):
+        raise ValueError(f"someone has finished a round of game #{number}")
+    for puzzle in rounds:
+        puzzle.retired_at = now
+    await session.flush()
+
+
 async def rounds_of(session: AsyncSession, number: int) -> list[GamePuzzle]:
     return list(await session.scalars(select(GamePuzzle).where(GamePuzzle.number == number).order_by(GamePuzzle.round)))
 
 
 async def current_rounds(session: AsyncSession, today: date) -> list[GamePuzzle]:
     """Today's rounds, or the latest day's if we have run out."""
-    number = await session.scalar(select(func.max(GamePuzzle.number)).where(GamePuzzle.day <= today))
+    number = await session.scalar(select(func.max(GamePuzzle.number)).where(GamePuzzle.day <= today, _ON_SCHEDULE))
     return await rounds_of(session, number) if number else []
 
 
@@ -102,7 +124,7 @@ async def plays_of(session: AsyncSession, player_id: uuid.UUID, number: int) -> 
 
 
 async def next_day(session: AsyncSession, today: date) -> date | None:
-    return await session.scalar(select(func.min(GamePuzzle.day)).where(GamePuzzle.day > today))
+    return await session.scalar(select(func.min(GamePuzzle.day)).where(GamePuzzle.day > today, _ON_SCHEDULE))
 
 
 async def player_for_user(session: AsyncSession, user_id: uuid.UUID) -> GamePlayer:
@@ -115,9 +137,10 @@ async def player_for_user(session: AsyncSession, user_id: uuid.UUID) -> GamePlay
 
 
 async def join_player(session: AsyncSession, player_id: uuid.UUID, user_id: uuid.UUID) -> None:
-    """Moves what a browser played before sign-in to the user. Where both played a puzzle, the user's play stays."""
+    """Moves what a browser played before sign-in to the user. Where both played a puzzle, the user's play is the one
+    that counts, and the browser keeps its own."""
     browser = await session.scalar(select(GamePlayer).where(GamePlayer.id == player_id).with_for_update())
-    if browser is None or browser.user_id is not None:
+    if browser is None or browser.user_id is not None or browser.joined_to is not None:
         return
     mine = await player_for_user(session, user_id)
     played = select(GamePlay.puzzle_id).where(GamePlay.player_id == mine.id).scalar_subquery()
@@ -127,17 +150,20 @@ async def join_player(session: AsyncSession, player_id: uuid.UUID, user_id: uuid
         .values(player_id=mine.id)
         .execution_options(synchronize_session=False)
     )
-    await session.execute(
-        delete(GamePlayer).where(GamePlayer.id == browser.id).execution_options(synchronize_session=False)
-    )
+    browser.joined_to = mine.id
+    await session.flush()
     session.expire_all()
+
+
+def record(session: AsyncSession, play: GamePlay, event: str, now: datetime, answer: int | None = None) -> None:
+    session.add(GameEvent(puzzle_id=play.puzzle_id, player_id=play.player_id, event=event, answer=answer, at=now))
 
 
 async def start_play(
     session: AsyncSession, puzzle: GamePuzzle, player_id: uuid.UUID, with_skill: bool, now: datetime
 ) -> GamePlay:
     """Starts the clock, once: starting again only takes it off pause."""
-    await session.execute(
+    began = await session.scalar(
         insert(GamePlay)
         .values(
             puzzle_id=puzzle.id,
@@ -148,16 +174,20 @@ async def start_play(
             started_at=now,
         )
         .on_conflict_do_nothing()
+        .returning(GamePlay.puzzle_id)
     )
     play = await session.get_one(GamePlay, (puzzle.id, player_id), with_for_update=True, populate_existing=True)
-    rules.resume(play, now)
+    if began is not None:
+        record(session, play, "start", now)
+    elif rules.resume(play, now):
+        record(session, play, "resume", now)
     await session.flush()
     return play
 
 
 async def _rounds_per_day(session: AsyncSession, current: date) -> dict[date, int]:
     rows = await session.execute(
-        select(GamePuzzle.day, func.count()).where(GamePuzzle.day <= current).group_by(GamePuzzle.day)
+        select(GamePuzzle.day, func.count()).where(GamePuzzle.day <= current, _ON_SCHEDULE).group_by(GamePuzzle.day)
     )
     return {day: n for day, n in rows}
 
@@ -167,7 +197,7 @@ async def streak(session: AsyncSession, player_id: uuid.UUID, current: date) -> 
     rows = await session.execute(
         select(GamePuzzle.day, func.count())
         .join(GamePlay, GamePlay.puzzle_id == GamePuzzle.id)
-        .where(GamePlay.player_id == player_id, GamePlay.finished_at.is_not(None))
+        .where(GamePlay.player_id == player_id, GamePlay.finished_at.is_not(None), _ON_SCHEDULE)
         .group_by(GamePuzzle.day)
     )
     return rules.streak(rounds, {day for day, played in rows if played == rounds.get(day)}, current)
@@ -181,7 +211,10 @@ async def first_try_rate(session: AsyncSession, puzzle_id: uuid.UUID, with_skill
                 func.count(),
                 func.count().filter(GamePlay.found.is_(True), func.jsonb_array_length(GamePlay.guesses) == 1),
             ).where(
-                GamePlay.puzzle_id == puzzle_id, GamePlay.with_skill == with_skill, GamePlay.finished_at.is_not(None)
+                GamePlay.puzzle_id == puzzle_id,
+                GamePlay.with_skill == with_skill,
+                GamePlay.finished_at.is_not(None),
+                _FIRST_GO,
             )
         )
     ).one()
@@ -193,7 +226,7 @@ async def liked_rate(session: AsyncSession, puzzle_id: uuid.UUID) -> float | Non
     votes, liked = (
         await session.execute(
             select(func.count(), func.count().filter(GamePlay.guesses[0].as_integer() == rules.SKILLED)).where(
-                GamePlay.puzzle_id == puzzle_id, func.jsonb_array_length(GamePlay.guesses) > 0
+                GamePlay.puzzle_id == puzzle_id, func.jsonb_array_length(GamePlay.guesses) > 0, _FIRST_GO
             )
         )
     ).one()
@@ -244,6 +277,7 @@ async def standings(session: AsyncSession, current: date, also: uuid.UUID | None
         .where(
             GamePlay.finished_at.is_not(None),
             GamePuzzle.day <= current,
+            _ON_SCHEDULE,
             or_(name.is_not(None), GamePlayer.id == also),
         )
         .group_by(GamePlay.player_id, name, GamePuzzle.day)
@@ -292,7 +326,7 @@ async def results(session: AsyncSession) -> list[Result]:
             func.count().filter(GamePlay.guesses[0].as_integer() == rules.AI),
         )
         .join(GamePuzzle, GamePuzzle.id == GamePlay.puzzle_id)
-        .where(GamePuzzle.kind == rules.IMPOSTER, func.jsonb_array_length(GamePlay.guesses) > 0)
+        .where(GamePuzzle.kind == rules.IMPOSTER, func.jsonb_array_length(GamePlay.guesses) > 0, _FIRST_GO)
         .group_by(GamePuzzle.skill_name, GamePlay.with_skill)
         .order_by(GamePuzzle.skill_name, GamePlay.with_skill.desc())
     )
@@ -317,7 +351,7 @@ async def preferences(session: AsyncSession) -> list[Preference]:
             func.count().filter(GamePlay.guesses[0].as_integer() == rules.SKILLED),
         )
         .join(GamePuzzle, GamePuzzle.id == GamePlay.puzzle_id)
-        .where(GamePuzzle.kind == rules.BETTER, func.jsonb_array_length(GamePlay.guesses) > 0)
+        .where(GamePuzzle.kind == rules.BETTER, func.jsonb_array_length(GamePlay.guesses) > 0, _FIRST_GO)
         .group_by(GamePuzzle.skill_name)
         .order_by(GamePuzzle.skill_name)
     )

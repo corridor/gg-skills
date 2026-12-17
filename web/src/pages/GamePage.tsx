@@ -6,6 +6,7 @@ import { BetterAnswers, BetterVerdict } from "../components/BetterRound";
 import { Crew, Duo, Flame, Star, Stars } from "../components/Crew";
 import { ImposterAnswers, ImposterVerdict } from "../components/ImposterRound";
 import { Prologue } from "../components/Prologue";
+import { RoundText } from "../components/RoundText";
 import { SignInCard } from "../components/SignInCard";
 import { returnedDraft } from "../draft";
 import { clock, reducedMotion, shareText, wait } from "../game";
@@ -319,12 +320,17 @@ function Hint({
 
 /** What the player is asked to do, above the answers. */
 function Question({ play }: { play: GamePlay }) {
+  // code in a question comes last, so it goes under the headline
+  const at = play.question.indexOf("\n```");
+  const [words, code] =
+    at < 0 ? [play.question, ""] : [play.question.slice(0, at), play.question.slice(at + 1)];
   return (
     <div className="game-question" aria-live="polite">
       <p className="game-task">{GAMES[play.kind]}</p>
       <h1>
-        {play.question} {play.kind === "imposter" && <small>asked in {play.year}</small>}
+        {words} {play.kind === "imposter" && <small>asked in {play.year}</small>}
       </h1>
+      {code && <RoundText text={code} />}
     </div>
   );
 }

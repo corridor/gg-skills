@@ -420,6 +420,80 @@ body:has(.game) {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+/* code in a question or an answer: a dark editor in both modes. Long lines wrap under their own indent. */
+.game-code {
+  display: block;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: #1f1e1a;
+  color: #efece3;
+  font-family: var(--font-family-monospace);
+  font-size: calc(12.5px * var(--fit, 1));
+  line-height: 1.55;
+  text-align: left;
+  white-space: normal;
+  counter-reset: line;
+}
+.game-line {
+  display: block;
+  min-height: 1.55em;
+  padding-left: calc(var(--indent) + 2ch);
+  text-indent: calc(-1 * (var(--indent) + 2ch));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* reviews say "line 2" */
+.game-question .game-line {
+  position: relative;
+  margin-left: 2.6ch;
+}
+.game-question .game-line::before {
+  counter-increment: line;
+  content: counter(line);
+  position: absolute;
+  left: -2.6ch;
+  text-indent: 0;
+  color: #7d786a;
+}
+.game-code .hljs-keyword,
+.game-code .hljs-tag .hljs-name {
+  color: #ffd633;
+}
+.game-code .hljs-string,
+.game-code .hljs-regexp {
+  color: #a5d6a0;
+}
+.game-code .hljs-number,
+.game-code .hljs-literal {
+  color: #ffab70;
+}
+.game-code .hljs-title,
+.game-code .hljs-built_in {
+  color: #8cc8ff;
+}
+.game-code .hljs-attr,
+.game-code .hljs-property,
+.game-code .hljs-variable {
+  color: #d7b8ff;
+}
+.game-code .hljs-subst,
+.game-code .hljs-params {
+  color: #efece3;
+}
+.game-code .hljs-comment {
+  color: #a09a8a;
+  font-style: italic;
+}
+.game-answer code:not(.game-code) {
+  font-family: var(--font-family-monospace);
+  font-size: 0.9em;
+}
+.game-answer .game-code {
+  margin-block: 8px;
+}
+.game-answer .game-code:last-child {
+  margin-bottom: 2px;
+}
 /* the number that picks it on a keyboard; phones have none */
 .game-key {
   display: none;
@@ -1200,7 +1274,7 @@ button.game-answer[aria-pressed="true"] {
     background: none;
   }
   .game-question h1 {
-    font-size: clamp(30px, min(3.3vw, 5.2vh), 48px);
+    font-size: calc(clamp(30px, min(3.3vw, 5.2vh), 48px) * var(--fit, 1));
   }
   .game-question small {
     font-size: 14px;
@@ -1253,8 +1327,11 @@ button.game-answer[aria-pressed="true"] {
     min-height: clamp(180px, 30vh, 320px);
     padding: clamp(18px, 2.8vh, 28px) 30px;
     border-radius: 28px;
-    font-size: clamp(15px, 2vh, 19px);
+    font-size: calc(clamp(15px, 2vh, 19px) * var(--fit, 1));
     line-height: 1.5;
+  }
+  .is-better .game-code {
+    font-size: calc(clamp(13px, 1.7vh, 16px) * var(--fit, 1));
   }
   .is-better .game-scroll:not(.playing) h1 {
     font-size: clamp(24px, 3.6vh, 36px);

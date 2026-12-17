@@ -1,4 +1,4 @@
-import type { Element, Root } from "hast";
+import type { Element, Root, RootContent } from "hast";
 import { toText } from "hast-util-to-text";
 import bash from "highlight.js/lib/languages/bash";
 import css from "highlight.js/lib/languages/css";
@@ -44,6 +44,39 @@ function language(node: Element): string | undefined {
     if (typeof c === "string" && c.startsWith("language-")) return c.slice("language-".length);
   }
   return undefined;
+}
+
+export interface Token {
+  text: string;
+  className?: string;
+}
+
+/** Code without a named language: the few that the game shows. */
+function guess(code: string): string {
+  if (/^\s*</.test(code)) return "xml";
+  return /^\s*(def |class \w+.*:$|from \w+ import|import \w+$)/m.test(code) ? "python" : "javascript";
+}
+
+/** Colored code, line by line. */
+export function codeLines(code: string, lang?: string): Token[][] {
+  const lines: Token[][] = [[]];
+  const add = (nodes: RootContent[], className?: string) => {
+    for (const node of nodes) {
+      if (node.type === "text") {
+        node.value.split("\n").forEach((text, i) => {
+          if (i) lines.push([]);
+          if (text) lines[lines.length - 1].push({ text, className });
+        });
+      } else if (node.type === "element") {
+        add(
+          node.children,
+          [className, ...((node.properties.className as string[]) ?? [])].filter(Boolean).join(" "),
+        );
+      }
+    }
+  };
+  add(lowlight.highlight(lang && lowlight.registered(lang) ? lang : guess(code), code).children);
+  return lines;
 }
 
 /** Rehype plugin: syntax-highlights fenced code blocks whose language is registered above. */

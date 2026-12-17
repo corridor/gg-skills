@@ -45,31 +45,39 @@ def answer_text(puzzle: GamePuzzle, with_skill: bool, answer: int) -> str:
     return puzzle.humans[answer]["text"]
 
 
-def guess(kind: str, play: GamePlay, answer: int, now: datetime) -> None:
-    """Records a guess, and ends the play when it is right or was the last try. A vote ends its play at once."""
+def guess(kind: str, play: GamePlay, answer: int, now: datetime) -> bool:
+    """Records a guess, and ends the play when it is right or was the last try. A vote ends its play at once. False if
+    this answer had been guessed before."""
     if answer in play.guesses:
-        return
+        return False
     play.guesses = [*play.guesses, answer]
     if kind == BETTER:
         play.finished_at = now
     elif answer == AI or len(play.guesses) >= MAX_TRIES:
         play.found = answer == AI
         play.finished_at = now
+    return True
 
 
 def elapsed_ms(play: GamePlay, now: datetime) -> int:
     return max(0, int(((play.finished_at or play.paused_at or now) - play.started_at).total_seconds() * 1000))
 
 
-def pause(play: GamePlay, now: datetime) -> None:
-    if play.finished_at is None and play.paused_at is None:
-        play.paused_at = now
+def pause(play: GamePlay, now: datetime) -> bool:
+    """False if the clock had already stopped."""
+    if play.finished_at is not None or play.paused_at is not None:
+        return False
+    play.paused_at = now
+    return True
 
 
-def resume(play: GamePlay, now: datetime) -> None:
-    if play.paused_at is not None:
-        play.started_at += now - play.paused_at
-        play.paused_at = None
+def resume(play: GamePlay, now: datetime) -> bool:
+    """False if the clock was running."""
+    if play.paused_at is None:
+        return False
+    play.started_at += now - play.paused_at
+    play.paused_at = None
+    return True
 
 
 def max_stars(kind: str) -> int:

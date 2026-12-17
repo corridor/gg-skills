@@ -50,7 +50,9 @@ async def current_player(request: Request, session: AsyncSession, *, create: boo
     if isinstance(raw, str):
         try:
             found = await session.scalar(
-                select(GamePlayer.id).where(GamePlayer.id == uuid.UUID(raw), GamePlayer.user_id.is_(None))
+                select(GamePlayer.id).where(
+                    GamePlayer.id == uuid.UUID(raw), GamePlayer.user_id.is_(None), GamePlayer.joined_to.is_(None)
+                )
             )
         except ValueError:
             found = None
@@ -123,7 +125,7 @@ def router(sessionmaker: Sessionmaker) -> APIRouter:
         plays = await store.plays_of(session, player, first.number) if player else {}
         upcoming = await store.next_day(session, utc_now().date())
         result = None
-        if len(plays) == len(rounds) and all(p.finished_at for p in plays.values()):
+        if first.retired_at is None and len(plays) == len(rounds) and all(p.finished_at for p in plays.values()):
             stars, time_ms = rules.day_score((puzzle.kind, plays[puzzle.id]) for puzzle in rounds)
             week = await store.standings(session, first.day, also=player)
             result = {
@@ -151,6 +153,8 @@ def router(sessionmaker: Sessionmaker) -> APIRouter:
 
     async def is_open(session: AsyncSession, first: GamePuzzle) -> bool:
         """Today's game and yesterday's. An older day can't be made up for later, which would fake a streak."""
+        if first.retired_at is not None:
+            return False
         today = utc_now().date()
         if today - timedelta(days=1) <= first.day <= today:
             return True
@@ -198,7 +202,9 @@ def router(sessionmaker: Sessionmaker) -> APIRouter:
             play = await own_play(session, rounds, player, body.round)
             if play is None:
                 return error_response(404, "not_started")
-            rules.pause(play, utc_now())
+            now = utc_now()
+            if rules.pause(play, now):
+                store.record(session, play, "pause", now)
             await session.commit()
             return _private(await game_json(session, rounds, player))
 
@@ -214,7 +220,9 @@ def router(sessionmaker: Sessionmaker) -> APIRouter:
                 return error_response(422, "no_such_answer")
             # a guess sent twice, during a pause or after the end changes nothing
             if play.finished_at is None and play.paused_at is None and body.turn == len(play.guesses):
-                rules.guess(rounds[body.round - 1].kind, play, play.shown[body.position], utc_now())
+                now, answer = utc_now(), play.shown[body.position]
+                if rules.guess(rounds[body.round - 1].kind, play, answer, now):
+                    store.record(session, play, "guess", now, answer)
                 await session.commit()
             return _private(await game_json(session, rounds, player))
 

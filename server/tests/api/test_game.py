@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ggskills.api import game as game_api
-from ggskills.db.models import GamePlay, GamePlayer, GamePuzzle
+from ggskills.db.models import GameEvent, GamePlay, GamePlayer, GamePuzzle
 from ggskills.game import rules, store
 
 pytestmark = pytest.mark.docker
@@ -341,7 +341,10 @@ async def test_signing_in_keeps_what_the_browser_played(make_api, clock, puzzles
         assert (after["rounds"], after["streak"]) == (mine["rounds"], 1)
         board = (await c.get("/api/game/leaderboard")).json()
         assert [(r["name"], r["points"], r["you"]) for r in board["rows"]] == [("keeper", 450, True)]
-    assert await db_session.scalar(select(func.count()).select_from(GamePlayer)) == 1
+    user = (await db_session.scalars(select(GamePlayer).where(GamePlayer.user_id.is_not(None)))).one()
+    assert set(await db_session.scalars(select(GamePlay.player_id))) == {user.id}
+    # what was recorded on the way came along
+    assert set(await db_session.scalars(select(GameEvent.player_id))) == {user.id}
 
 
 async def test_signing_in_never_replaces_the_users_own_play(make_api, clock, puzzles, db_session):
@@ -352,7 +355,11 @@ async def test_signing_in_never_replaces_the_users_own_play(make_api, clock, puz
         await finish_round(c)
         await c.post("/auth/dev-login", json={"login": "cheater"})
         assert play_of((await c.get("/api/game")).json())["found"] is False
-    assert await db_session.scalar(select(func.count()).select_from(GamePlay)) == 1
+    # the browser's second go is kept, but says nothing about the skill: they had seen the answer
+    user = (await db_session.scalars(select(GamePlayer).where(GamePlayer.user_id.is_not(None)))).one()
+    browser = (await db_session.scalars(select(GamePlayer).where(GamePlayer.joined_to == user.id))).one()
+    assert set(await db_session.scalars(select(GamePlay.player_id))) == {user.id, browser.id}
+    assert [(r.plays, r.first_try) for r in await store.results(db_session)] == [(1, 0)]
 
 
 async def test_github_sign_in_keeps_the_play_too(make_api, clock, puzzles):
@@ -501,3 +508,68 @@ async def test_votes_become_a_rate_and_results(make_api, clock, mixed, db_sessio
     assert await store.liked_rate(db_session, mixed[1].id) == 0.75
     assert await store.preferences(db_session) == [store.Preference("skill-2", 1, 20, 15)]
     assert await store.results(db_session) == []
+
+
+async def test_every_step_of_a_play_is_kept(make_api, clock, puzzles, db_session):
+    began = clock.now
+    async with make_api().client() as c:
+        g = await start(c)
+        clock.forward(seconds=10)
+        for _ in range(2):  # a repeated press adds nothing
+            await c.post("/api/game/pause", json={"number": 1, "round": 1})
+        clock.forward(hours=1)
+        for _ in range(2):
+            g = await start(c)
+        clock.forward(seconds=5)
+        person, robot = where(g, robot=False)[0], where(g, robot=True)[0]
+        g = await guess(c, g, person)
+        clock.forward(seconds=7)
+        g = await guess(c, g, robot)
+        await guess(c, g, robot)
+    play = (await db_session.scalars(select(GamePlay))).one()
+    events = list(await db_session.scalars(select(GameEvent).order_by(GameEvent.id)))
+    assert [(e.event, e.answer, (e.at - began).total_seconds()) for e in events] == [
+        ("start", None, 0),
+        ("pause", None, 10),
+        ("resume", None, 3610),
+        ("guess", play.shown[person], 3615),
+        ("guess", rules.AI, 3622),
+    ]
+
+
+async def test_a_day_taken_off_the_schedule_keeps_its_history(make_api, clock, puzzles, db_session):
+    async with make_api().client() as c:
+        old = await start(c)
+        for number in (1, 2, 3):
+            await store.retire_day(db_session, number, clock.now)
+        new = await store.add_days(db_session, [new_day("Better")], DAY)
+        assert {(p.number, p.day) for p in new} == {(4, DAY)}
+        # the new day is up, and the old one can't be begun any more
+        g = (await c.get("/api/game")).json()
+        assert (g["number"], g["rounds"][0]["play"], g["next_at"]) == (4, None, None)
+        assert (await c.post("/api/game/start", json={"number": 1, "round": 2})).status_code == 404
+        # a round that was open can still be finished, and is kept, but only the new day counts for a streak
+        assert play_of(await guess(c, old, where(old, robot=True)[0]))["found"] is True
+        g = await finish(c)
+        assert (g["streak"], g["result"]["rank"]) == (1, 1)
+    assert await db_session.scalar(select(func.count()).select_from(GamePuzzle)) == 20
+    # both games' plays say something about their skills
+    assert sum(r.plays for r in await store.results(db_session)) == 6
+
+
+async def test_a_day_that_was_played_stays_on_the_schedule(make_api, clock, puzzles, db_session):
+    async with make_api().client() as c:
+        await finish_round(c)
+    with pytest.raises(ValueError, match="finished a round"):
+        await store.retire_day(db_session, 1, clock.now)
+    clock.forward(days=2)
+    with pytest.raises(ValueError, match="is over"):
+        await store.retire_day(db_session, 2, clock.now)
+    with pytest.raises(ValueError, match="no game #9"):
+        await store.retire_day(db_session, 9, clock.now)
+
+
+async def test_a_question_keeps_the_prompt_its_answers_came_from(db_session):
+    day = [p.model_copy(update={"prompt": f"Prompt {i}"}) for i, p in enumerate(new_day("Day"))]
+    rows = await store.add_days(db_session, [day], DAY)
+    assert [p.prompt for p in rows] == [f"Prompt {i}" for i in range(5)]

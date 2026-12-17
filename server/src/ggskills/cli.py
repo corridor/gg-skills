@@ -194,26 +194,27 @@ def game_list_cmd() -> None:
     async def run() -> None:
         async with _sessionmaker()() as session:
             for p in await session.scalars(select(GamePuzzle).order_by(GamePuzzle.day, GamePuzzle.round)):
-                typer.echo(f"#{p.number}.{p.round}  {p.day}  {p.kind}  {p.category}  {p.skill_name}  {p.question}")
+                off = "  (off the schedule)" if p.retired_at else ""
+                typer.echo(f"#{p.number}.{p.round}  {p.day}{off}  {p.kind}  {p.category}  {p.skill_name}  {p.question}")
 
     asyncio.run(run())
 
 
 @game.command("remove")
-def game_remove_cmd(number: int) -> None:
-    """Remove a day's game before its day comes. The day stays empty, which breaks nobody's streak."""
+def game_remove_cmd(numbers: list[int]) -> None:
+    """Take days off the schedule, as long as nobody has finished a round of them. Nothing is deleted: their questions,
+    answers and plays stay in the database. A day left empty breaks nobody's streak."""
+    from ggskills.game import store
 
     async def run() -> None:
         async with _sessionmaker()() as session:
-            rounds = list(await session.scalars(select(GamePuzzle).where(GamePuzzle.number == number)))
-            if not rounds:
-                raise typer.BadParameter(f"no game #{number}")
-            if rounds[0].day <= datetime.now(UTC).date():
-                raise typer.BadParameter(f"game #{number} has already been played")
-            for puzzle in rounds:
-                await session.delete(puzzle)
+            for number in numbers:
+                try:
+                    await store.retire_day(session, number, datetime.now(UTC))
+                except ValueError as exc:
+                    raise typer.BadParameter(str(exc)) from None
             await session.commit()
-        typer.echo(f"removed #{number}")
+        typer.echo(f"took {', '.join(f'#{n}' for n in numbers)} off the schedule")
 
     asyncio.run(run())
 

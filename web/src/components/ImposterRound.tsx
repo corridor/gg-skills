@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { GameAnswer, ImposterPlay } from "../api";
 import { Face, Stars } from "./Crew";
+import { RoundText } from "./RoundText";
 import { useArrival } from "./useArrival";
 
 /** Who made an answer, once the round is over. */
@@ -49,7 +50,7 @@ export function ImposterAnswers({
             <span className="game-key" aria-hidden="true">
               {i + 1}
             </span>
-            <span className="game-text">{answer.text}</span>
+            <RoundText text={answer.text} />
           </>
         );
         return (

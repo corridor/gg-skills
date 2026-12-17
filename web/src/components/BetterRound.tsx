@@ -1,4 +1,5 @@
 import type { BetterPlay } from "../api";
+import { RoundText } from "./RoundText";
 import { useArrival } from "./useArrival";
 
 /** The two answers. Once one has the vote, each says how it was made. */
@@ -24,7 +25,7 @@ export function BetterAnswers({
                 {answer.by === "skill" ? `With ${play.reveal?.skill.name}` : "Without a skill"}
               </span>
             )}
-            <span className="game-text">{answer.text}</span>
+            <RoundText text={answer.text} />
             {play.favorite === i && <span className="game-badge">Your pick</span>}
           </>
         );

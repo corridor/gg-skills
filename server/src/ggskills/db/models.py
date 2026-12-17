@@ -9,6 +9,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     LargeBinary,
@@ -332,10 +333,14 @@ class FinderCall(Base):
 
 class GamePuzzle(Base):
     """One round of a day, whose rounds share its number. Each has a question and the AI's answer to it, written with a
-    skill and without. Imposter hides one of the two among four answers by people; "Pick your partner" shows both."""
+    skill and without. Imposter hides one of the two among four answers by people; "Pick your partner" shows both.
+    A row is never edited or deleted: it is the record of what players were shown."""
 
     __tablename__ = "game_puzzles"
-    __table_args__ = (UniqueConstraint("number", "round"), UniqueConstraint("day", "round"))
+    __table_args__ = (
+        UniqueConstraint("number", "round"),
+        Index("game_puzzles_day_round_key", "day", "round", unique=True, postgresql_where=text("retired_at IS NULL")),
+    )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     number: Mapped[int] = mapped_column(Integer)
@@ -357,18 +362,24 @@ class GamePuzzle(Base):
     # finishes the sentence "The AI used <skill>, which ..."
     skill_does: Mapped[str] = mapped_column(String)
     model: Mapped[str] = mapped_column(String)
+    # what the AI was asked; the answer with the skill was also told to use it
+    prompt: Mapped[str | None] = mapped_column(Text)
     ai_with_skill: Mapped[str] = mapped_column(Text)
     ai_without_skill: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()
+    # when its day was taken off the schedule to make room for another
+    retired_at: Mapped[datetime | None]
 
 
 class GamePlayer(Base):
-    """Someone who plays the daily game: a browser at first, joined to a user once they sign in."""
+    """Someone who plays the daily game: a browser at first, joined to a user's player once they sign in."""
 
     __tablename__ = "game_players"
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    # the user's player this browser's plays went to. Left with it are rounds the user had already played
+    joined_to: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("game_players.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -379,7 +390,7 @@ class GamePlay(Base):
     __tablename__ = "game_plays"
     __table_args__ = (Index("ix_game_plays_player_id", "player_id"),)
 
-    puzzle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("game_puzzles.id", ondelete="CASCADE"), primary_key=True)
+    puzzle_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("game_puzzles.id"), primary_key=True)
     player_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("game_players.id", ondelete="CASCADE"), primary_key=True)
     # in Imposter, whether this player's AI answer is the one written with the skill
     with_skill: Mapped[bool] = mapped_column(Boolean)
@@ -393,3 +404,28 @@ class GamePlay(Base):
     finished_at: Mapped[datetime | None]
     # whether they found the AI; null until finished, and in "Pick your partner"
     found: Mapped[bool | None]
+
+
+class GameEvent(Base):
+    """One step of a play and when it happened. Rows are only ever added."""
+
+    __tablename__ = "game_events"
+    __table_args__ = (
+        # a play that moves to a user takes its events along
+        ForeignKeyConstraint(
+            ["puzzle_id", "player_id"],
+            ["game_plays.puzzle_id", "game_plays.player_id"],
+            onupdate="CASCADE",
+            ondelete="CASCADE",
+        ),
+        Index("ix_game_events_play", "puzzle_id", "player_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    puzzle_id: Mapped[uuid.UUID]
+    player_id: Mapped[uuid.UUID]
+    # "start", "pause", "resume" or "guess"
+    event: Mapped[str] = mapped_column(String)
+    # the answer guessed or voted for, numbered as in GamePlay
+    answer: Mapped[int | None] = mapped_column(Integer)
+    at: Mapped[datetime]
