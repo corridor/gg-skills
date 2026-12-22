@@ -15,7 +15,7 @@ from sqlalchemy import func, select, update
 from ggskills.api.auth import GitHubUser
 from ggskills.api.signin import GoogleOAuthClient, GoogleUser, address, display_name
 from ggskills.db.models import EmailCode, User
-from tests.api.helpers import PUBLIC_URL, FakeGitHub, api_settings, chat_body, make_chat, make_skill
+from tests.api.helpers import PUBLIC_URL, FakeGitHub, api_settings
 
 
 class FakeMailer:
@@ -177,9 +177,10 @@ async def test_a_local_stack_needs_no_google_client_or_inbox(make_api):
         code = (await send(c, "ann@example.com")).json()["local_code"]
         assert (await enter(c, code)).status_code == 200
         assert (await c.post("/auth/logout")).status_code == 204
-        assert (await c.get("/auth/google/login")).headers["location"] == f"{PUBLIC_URL}/signin"
+        assert (await c.get("/auth/google/login")).headers["location"] == PUBLIC_URL
         me = (await c.get("/api/me")).json()
-        assert (me["name"], me["suggested_name"]) == (None, "Local")
+        # the developer, as the stand-in for GitHub is
+        assert (me["name"], me["is_admin"]) == ("Local", True)
 
 
 @pytest.mark.docker
@@ -190,19 +191,78 @@ async def test_google_and_a_code_to_the_same_address_are_one_account(make_api, d
         await send(c, "ann@example.com")
         await enter(c, mailer.sent[-1][1])
     async with api.client() as c:
-        # no name yet, so they come back to where one is asked for
-        assert (await through(c, "google")).headers["location"] == f"{PUBLIC_URL}/signin"
-        me = (await c.get("/api/me")).json()
-        assert (me["name"], me["suggested_name"]) == (None, "Ann")
-        await c.post("/api/me/name", json={"name": "Ann"})
-        assert "suggested_name" not in (await c.get("/api/me")).json()
+        # Google knows their name, so nobody asks for it
+        assert (await through(c, "google")).headers["location"] == PUBLIC_URL
+        assert (await c.get("/api/me")).json()["name"] == "Ann"
+        await c.post("/api/me/name", json={"name": "Ann the Great"})
     async with api.client() as c:
         bad = await c.get("/auth/google/callback", params={"code": "c", "state": "made up"})
         assert bad.status_code == 400
         assert (await through(c, "google")).headers["location"] == PUBLIC_URL
-        assert (await c.get("/api/me")).json()["name"] == "Ann"
+        # the name they chose stays
+        assert (await c.get("/api/me")).json()["name"] == "Ann the Great"
     [user] = (await db_session.scalars(select(User))).all()
     assert (user.google_id, user.sign_in_email, user.email) == ("g1", "ann@example.com", None)
+
+
+@pytest.mark.docker
+async def test_google_gives_a_name_and_a_picture(make_api):
+    google = FakeGoogle(GoogleUser("g1", "ann@example.com", "Ann", "https://pictures.test/ann"))
+    async with make_api(google=google).client() as c:
+        await through(c, "google")
+        me = (await c.get("/api/me")).json()
+        assert (me["name"], me["email"], me["picture"]) == ("Ann", "ann@example.com", "https://pictures.test/ann")
+        # a new picture at Google is a new one here
+        google.user = GoogleUser("g1", "ann@example.com", "Ann", None)
+        await through(c, "google")
+        assert (await c.get("/api/me")).json()["picture"] is None
+        google.user = GoogleUser("g2", "long@example.com", "Wolfeschlegelsteinhausenbergerdorff")
+        await through(c, "google")
+        assert (await c.get("/api/me")).json()["name"] == "Wolfeschlegelsteinhausen"
+        # with no name to go by, they are asked for one
+        google.user = GoogleUser("g3", "none@example.com", "")
+        assert (await through(c, "google")).headers["location"] == f"{PUBLIC_URL}/signin"
+        assert (await c.get("/api/me")).json()["name"] is None
+
+
+@pytest.mark.docker
+async def test_a_corridor_address_is_an_admin_however_it_signs_in(make_api):
+    mailer = FakeMailer()
+    google = FakeGoogle(GoogleUser("g1", "ann@corridorplatforms.com", "Ann"))
+    api = make_api(mailer=mailer, google=google)
+
+    async def with_google(email: str | None) -> bool:
+        google.user = GoogleUser("g1", email, "Ann")
+        async with api.client() as c:
+            await through(c, "google")
+            return (await c.get("/api/me")).json()["is_admin"]
+
+    async def with_code(email: str) -> bool:
+        async with api.client() as c:
+            await send(c, email)
+            return (await enter(c, mailer.sent[-1][1])).json()["is_admin"]
+
+    assert await with_google("ann@corridorplatforms.com") is True
+    # admin goes when the address does, or when Google hasn't checked it
+    assert await with_google("ann@corridorplatforms.com.evil.io") is False
+    assert await with_google(None) is False
+    assert await with_code("bob@corridorplatforms.com") is True
+    assert await with_code("bob@example.com") is False
+
+
+@pytest.mark.docker
+async def test_an_admin_by_github_login_stays_one_through_google(make_api):
+    github = FakeGitHub(GitHubUser(id=78, login="octo", created_at=datetime(2011, 1, 25, tzinfo=UTC)))
+    google = FakeGoogle(GoogleUser("g1", "octo@example.com", "Octo"))
+    api = make_api(github=github, google=google, settings=api_settings(admin_github_logins=["Octo"]))
+    async with api.client() as c:
+        await through(c, "google")
+        assert (await c.get("/api/me")).json()["is_admin"] is False
+        await through(c, "github")
+        assert (await c.get("/api/me")).json()["is_admin"] is True
+        await through(c, "google")
+        me = (await c.get("/api/me")).json()
+        assert (me["is_admin"], me["github_login"]) == (True, "octo")
 
 
 @pytest.mark.docker
@@ -221,22 +281,6 @@ async def test_adding_github_keeps_the_account(make_api, db_session):
         await through(c, "github")
         assert (await c.get("/api/me")).json()["name"] == "Ann"
     assert await db_session.scalar(select(func.count()).select_from(User)) == 2
-
-
-@pytest.mark.docker
-async def test_chats_and_votes_work_without_github(make_api, db_session):
-    skill, version = await make_skill(db_session)
-    async with make_api().client() as c:
-        await enter(c, (await send(c, "ann@example.com")).json()["local_code"])
-        assert (await c.post("/api/me/consent")).status_code == 204
-        assert (await c.post("/api/chats", json=chat_body(skill.id))).status_code == 201
-
-        # a brand-new account's vote counts like anyone's
-        user = (await db_session.scalars(select(User))).one()
-        chat = await make_chat(db_session, user=user, version=version)
-        assert (await c.post(f"/api/chats/{chat.id}/vote", json={"choice": "a"})).status_code == 200
-        await db_session.refresh(chat)
-        assert chat.counted is True
 
 
 @pytest.mark.docker
@@ -321,6 +365,7 @@ async def ask(issuer: Issuer, verifier: str = "v" * 43) -> GoogleUser:
 
 
 ANN = {"sub": "42", "email": "Ann@Example.com", "email_verified": True}
+PICTURE = "https://lh3.googleusercontent.com/a/ann"
 
 
 async def test_google_says_who_someone_is():
@@ -332,6 +377,10 @@ async def test_google_says_who_someone_is():
     assert await ask(Issuer("https://issuer.test", **ann, name="Ann Lee")) == GoogleUser("42", "ann@example.com", "Ann")
     # a service that knows us by our address alone gives us no secret, and must be sent none
     assert (await ask(Issuer("https://issuer.test", secret=None, **ann))).id == "42"
+    # Google's picture comes small; it is asked for at the size it's shown
+    assert (await ask(Issuer("https://issuer.test", **ann, picture=f"{PICTURE}=s96-c"))).picture == f"{PICTURE}=s192-c"
+    for odd in ("http://plain.test/ann", "javascript:alert(1)", 7, "https://long.test/" + "a" * 3000):
+        assert (await ask(Issuer("https://issuer.test", **ann, picture=odd))).picture is None
     # an address Google hasn't checked is nobody's
     assert await ask(Issuer("https://issuer.test", **ANN | {"email_verified": False})) == GoogleUser("42", None, "")
 

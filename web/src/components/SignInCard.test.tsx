@@ -4,10 +4,9 @@ import { useState } from "react";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router";
 import type { ShellContext } from "../App";
 import type { Me } from "../api";
-import { keepDraft, markSigningIn, returnedDraft } from "../draft";
 import { SignInPage } from "../pages/SignInPage";
 
-const newcomer = { name: null, github_login: null, suggested_name: "Ann" } as Me;
+const newcomer = { name: null, github_login: null } as Me;
 const all = { google: true, github: true, email: true };
 
 function Shell({ first, accounts }: { first: Me | null; accounts: Me[] }) {
@@ -44,7 +43,7 @@ function open(
         <Route element={<Shell first={first} accounts={accounts} />}>
           <Route path="signin" element={<SignInPage />} />
           <Route path="leaderboard" element={<p>the leaderboard</p>} />
-          <Route path="test" element={<p>the composer</p>} />
+          <Route index element={<p>the game</p>} />
         </Route>
       </Routes>
     </MemoryRouter>,
@@ -78,8 +77,8 @@ test("an email, its code and a name sign someone in, and take them back", async 
   await userEvent.click(code);
   await userEvent.paste("654 321");
   const name = await screen.findByRole("textbox", { name: "Your name" });
-  expect(name).toHaveValue("Ann");
-  await userEvent.type(name, " Lee");
+  expect(name).toHaveValue("");
+  await userEvent.type(name, "Ann Lee");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText("the leaderboard")).toBeInTheDocument();
   expect(sent).toEqual([
@@ -90,16 +89,12 @@ test("an email, its code and a name sign someone in, and take them back", async 
   ]);
 });
 
-test("signing in from Test a skill goes back there, unless a link named another page", async () => {
-  keepDraft({ task: "Make a deck", prompt: "", mode: "test" });
-  markSigningIn();
-  open({}, [], { ...newcomer, name: "Ann" }, {});
-  expect(await screen.findByText("the composer")).toBeInTheDocument();
-  expect(returnedDraft()).toMatchObject({ task: "Make a deck" });
-  cleanup();
+test("someone already signed in goes to the page the link named, or the front page", async () => {
   open({}, [], { ...newcomer, name: "Ann" });
   expect(await screen.findByText("the leaderboard")).toBeInTheDocument();
-  expect(returnedDraft()).toBeNull();
+  cleanup();
+  open({}, [], { ...newcomer, name: "Ann" }, {});
+  expect(await screen.findByText("the game")).toBeInTheDocument();
 });
 
 test("offers only the ways that are set up", async () => {
@@ -128,8 +123,8 @@ test("says why a code wasn't sent, and can go back for another", async () => {
   expect(await screen.findByRole("link", { name: "Continue with Google" })).toBeInTheDocument();
 });
 
-test("someone back from Google for the first time only chooses a name", async () => {
+test("someone Google has no name for only chooses one", async () => {
   open({}, [], newcomer);
-  expect(await screen.findByRole("textbox", { name: "Your name" })).toHaveValue("Ann");
+  expect(await screen.findByRole("textbox", { name: "Your name" })).toHaveValue("");
   expect(screen.queryByRole("link")).not.toBeInTheDocument();
 });

@@ -24,8 +24,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ggskills.api.auth import (
     SESSION_STATE,
-    SESSION_SUGGESTED_NAME,
     Sessionmaker,
+    admin_by_login,
+    admin_email,
     current_user,
     error_response,
     join_browsers_player,
@@ -44,6 +45,7 @@ CODE_LIFETIME = timedelta(minutes=10)
 CODE_TRIES = 5
 CODES_PER_ADDRESS_PER_HOUR = 5
 MAX_NAME_CHARS = 24
+MAX_PICTURE_URL_CHARS = 2000
 NO_STORE = {"Cache-Control": "private, no-store"}
 GOOGLE_ERRORS = (httpx.HTTPError, jwt.PyJWTError, AttributeError, KeyError, TypeError, ValueError)
 _ADDRESS = re.compile(r"[^\s@<>()\[\],;:\\\"]+@[^\s@<>()\[\],;:\\\"]+\.[^\s@<>()\[\],;:\\\".]{2,}")
@@ -55,6 +57,7 @@ class GoogleUser:
     # only when Google has verified it
     email: str | None
     first_name: str
+    picture: str | None = None
 
 
 class GoogleOAuth(Protocol):
@@ -141,13 +144,20 @@ class GoogleOAuthClient:
             raise ValueError("no Google ID")
         email = address(str(claims.get("email") or "")) if claims.get("email_verified") is True else None
         first_name = str(claims.get("given_name") or claims.get("name") or "").split(" ")[0]
-        return GoogleUser(id=google_id, email=email, first_name=first_name)
+        return GoogleUser(id=google_id, email=email, first_name=first_name, picture=picture_url(claims.get("picture")))
 
 
 def address(raw: str) -> str | None:
     """An email address in the form it is kept in, or None if it isn't one."""
     cleaned = raw.strip().lower()
     return cleaned if len(cleaned) <= 254 and _ADDRESS.fullmatch(cleaned) else None
+
+
+def picture_url(raw: Any) -> str | None:
+    """Google's address for someone's picture, at twice the size it's shown."""
+    if not isinstance(raw, str) or not raw.startswith("https://") or len(raw) > MAX_PICTURE_URL_CHARS:
+        return None
+    return re.sub(r"=s\d+-c$", "=s192-c", raw)
 
 
 def display_name(raw: str) -> str | None:
@@ -203,12 +213,22 @@ def router(
     def digest(code_id: uuid.UUID, code: str) -> str:
         return hmac.new(settings.secret_key.encode(), f"{code_id}:{code}".encode(), hashlib.sha256).hexdigest()
 
-    async def finish(request: Request, session: AsyncSession, user: User, suggested_name: str = "") -> None:
+    async def finish(request: Request, session: AsyncSession, user: User, email: str | None) -> None:
+        """`email` is the verified address they signed in with. Admin follows it each time, as it does with GitHub."""
+        user.email = admin_email((email,) if email else (), settings.admin_email_domain)
+        user.is_admin = user.email is not None or admin_by_login(user.login, settings)
+        await session.flush()
         await join_browsers_player(request, session, user)
         await session.commit()
         sign_in(request, user)
-        if user.name is None and suggested_name:
-            request.session[SESSION_SUGGESTED_NAME] = suggested_name[:MAX_NAME_CHARS]
+
+    async def finish_google(request: Request, session: AsyncSession, person: GoogleUser) -> User:
+        user = await google_account(session, person)
+        user.picture = person.picture
+        if user.name is None and user.login is None:
+            user.name = display_name(person.first_name[:MAX_NAME_CHARS])
+        await finish(request, session, user, person.email)
+        return user
 
     def google_unavailable(exc: Exception) -> Response:
         log.warning("Google sign-in failed: %s", type(exc).__name__)
@@ -235,8 +255,9 @@ def router(
                 return error_response(404, "not_set_up")
             # a local stack with no Google client signs in a stand-in, as it does for GitHub
             async with sessionmaker() as session:
-                user = await google_account(session, GoogleUser("local", None, "Local"))
-                await finish(request, session, user, "Local")
+                # the developer, so an admin
+                tester = GoogleUser("local", f"local-tester@{settings.admin_email_domain}", "Local")
+                user = await finish_google(request, session, tester)
             return back_from_google(user)
         state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         try:
@@ -267,8 +288,7 @@ def router(
         except GOOGLE_ERRORS as exc:
             return google_unavailable(exc)
         async with sessionmaker() as session:
-            user = await google_account(session, person)
-            await finish(request, session, user, person.first_name)
+            user = await finish_google(request, session, person)
         return back_from_google(user)
 
     @r.post("/auth/email/send")
@@ -324,7 +344,7 @@ def router(
             user = await email_account(session, row.email)
             # kept for the hourly count, but it can't be used again
             row.tries = CODE_TRIES
-            await finish(request, session, user)
+            await finish(request, session, user, row.email)
             me: dict[str, Any] = await me_json(settings, session, user)
         return JSONResponse(me, headers=NO_STORE)
 
@@ -340,7 +360,6 @@ def router(
             user.name = name
             await session.commit()
             me = await me_json(settings, session, user)
-        request.session.pop(SESSION_SUGGESTED_NAME, None)
         return JSONResponse(me, headers=NO_STORE)
 
     return r

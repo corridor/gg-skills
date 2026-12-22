@@ -1,25 +1,19 @@
-import { markSigningIn } from "./draft";
-
 export type Me = {
-  /** What the leaderboard calls them; null until they choose, for someone who didn't sign in with GitHub. */
+  /** What the leaderboard calls them; null until they choose, for someone who signed in with a code. */
   name: string | null;
   /** Null without a GitHub account. */
   github_login: string | null;
-  /** Their first name at Google, while `name` is null. */
-  suggested_name?: string;
+  /** The address they sign in with; null with GitHub alone. */
+  email: string | null;
+  /** Their picture at Google. */
+  picture: string | null;
   is_admin: boolean;
   consented: boolean;
-  chatgpt_connected: boolean;
-  chatgpt_welcome_pending: boolean;
 };
 
 export type Harness = { id: string; label: string; models: string[] };
-/** `local_harnesses`: what gg-login can run on the visitor's own computer, on their own subscription. */
-export type Options = { harnesses: Harness[]; siwc_enabled: boolean; local_harnesses?: Harness[] };
-/** corridor: our key; chatgpt: the visitor's ChatGPT plan; local: their own CLI, on their computer (gg-login). */
-export type Billing = "corridor" | "chatgpt" | "local";
-/** test: a blind test, two agents and a vote; use: one agent with the skill, no vote, private to its owner. */
-export type Mode = "test" | "use";
+/** `harnesses`: what gg-login can run on the visitor's own computer, on their own subscription. */
+export type Options = { harnesses: Harness[] };
 
 export type Skill = {
   id: string;
@@ -31,79 +25,6 @@ export type Skill = {
   example_tasks: string[];
   stars: number;
   source_url: string;
-};
-
-export type ChatSummary = { id: string; title: string; created_at: string };
-
-export type ChatEvent = {
-  id: number;
-  side: "a" | "b";
-  turn: number;
-  kind: string;
-  payload: Record<string, unknown>;
-};
-
-export type ChatStatus = "queued" | "running" | "ready" | "voted" | "void" | "auto" | (string & {});
-export type Side = "a" | "b";
-export type Choice = "a" | "b" | "tie" | "bad";
-
-export type Chat = {
-  id: string;
-  status: ChatStatus;
-  queue_position: number;
-  skill: { id: string; name: string; repo: string; source_url: string };
-  harness: string;
-  harness_label: string;
-  model: string;
-  billing: Billing;
-  mode: Mode;
-  task: string;
-  /** What the visitor sent after the task, one per later turn. Older servers send none. */
-  messages?: { turn: number; text: string }[];
-  turn: number;
-  max_turns: number;
-  is_owner: boolean;
-  can_vote: boolean;
-  can_follow_up: boolean;
-  events: ChatEvent[];
-  files: { a: string[]; b: string[] };
-  /** Per side, a signed base URL a sandboxed preview frame can load files from without the cookie. */
-  preview?: { a: string; b: string };
-  failure_side: Side | null;
-  failure_reason: string | null;
-  vote: Choice | null;
-  reveal: { skill_side: Side; skill_loaded: boolean; outcome: string | null } | null;
-};
-
-export type StreamStatus = { status: ChatStatus; queue_position: number };
-export type ChatFiles = { a: string[]; b: string[] };
-
-export type RankedEntry = {
-  name: string;
-  repo: string;
-  source_url: string;
-  rate: number;
-  low: number;
-  high: number;
-  results: number;
-  verdict: string;
-};
-export type ProvisionalEntry = {
-  name: string;
-  repo: string;
-  source_url: string;
-  results: number;
-  needed: number;
-};
-export type Leaderboard = { ranked: RankedEntry[]; provisional: ProvisionalEntry[] };
-
-export type NewChat = {
-  skill_id: string;
-  harness: string;
-  model: string;
-  task: string;
-  billing?: Billing;
-  mode?: Mode;
 };
 
 export class ApiError extends Error {
@@ -124,14 +45,6 @@ export class ApiError extends Error {
       ? b.error
       : undefined;
   }
-
-  /** The moderation reason, when this is a 422 moderation error. */
-  get reason(): string | undefined {
-    const b = this.body;
-    return typeof b === "object" && b !== null && "reason" in b && typeof b.reason === "string"
-      ? b.reason
-      : undefined;
-  }
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -149,7 +62,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-const post = <T>(path: string, data?: unknown) =>
+export const post = <T>(path: string, data?: unknown) =>
   request<T>(path, { method: "POST", body: data === undefined ? undefined : JSON.stringify(data) });
 
 export type Spend = {
@@ -158,17 +71,13 @@ export type Spend = {
   output_tokens: number;
   cost_usd: number;
 };
-/** Visitors see only the share of today's limit they've used; admins have no limit and see tokens and cost. */
-export type Usage =
-  | { limited: true; used: number; resets_at: string }
-  | {
-      limited: false;
-      resets_at: string;
-      today: Spend;
-      this_month: Spend;
-      all_time: Spend;
-      by_model: (Spend & { model: string })[];
-    };
+/** What an admin's own chats cost, back when chats ran on our API keys. */
+export type Usage = {
+  today: Spend;
+  this_month: Spend;
+  all_time: Spend;
+  by_model: (Spend & { model: string })[];
+};
 /** What the whole site has cost Corridor; admins only. */
 export type AdminSpend = {
   ceiling_usd: number;
@@ -184,13 +93,6 @@ export type AdminSpend = {
 export const getMe = () => request<Me>("/api/me");
 export const getUsage = () => request<Usage>("/api/me/usage");
 export const getAdminSpend = () => request<AdminSpend>("/api/admin/spend");
-/** A skill the finder suggests for a task, with why it fits ("" when the finder fell back to plain search). */
-/** `score`: how well it fits the task, out of 10 (server/src/ggskills/finder/score.py). */
-export type SuggestedSkill = Skill & { reason: string; score?: number };
-export const recommendSkills = (task: string) =>
-  post<{ skills: SuggestedSkill[] }>("/api/skills/recommend", { task }).then((r) => r.skills);
-export const disconnectChatGPT = () => request<void>("/api/me/chatgpt", { method: "DELETE" });
-export const acknowledgeChatGPTWelcome = () => post<void>("/api/me/chatgpt/welcome");
 export const giveConsent = () => post<void>("/api/me/consent");
 export const getOptions = () => request<Options>("/api/options");
 export type SkillQuery = { category?: string; offset?: number; minStars?: number; sort?: string };
@@ -214,9 +116,6 @@ export const getSkills = (
 export type SkillCategories = { total: number; categories: { name: string; count: number }[] };
 export const getSkillCategories = (signal?: AbortSignal) =>
   request<SkillCategories>("/api/skill-categories", { signal });
-export const getLeaderboard = (harness = "", model = "") =>
-  request<Leaderboard>(`/api/leaderboard?${new URLSearchParams({ harness, model })}`);
-
 /** Who wrote a person's answer; sent only once the puzzle is over. */
 export type Credit = { author: string; year: number; url: string; license: string; license_url: string };
 export type GameSkill = { name: string; url: string; does: string };
@@ -295,19 +194,8 @@ export const guessGame = (number: number, round: number, position: number, turn:
   post<Game>("/api/game/guess", { number, round, position, turn });
 export const getGameBoard = () => request<GameBoard>("/api/game/leaderboard");
 
-export const createChat = (b: NewChat) => post<{ id: string }>("/api/chats", b);
-export const getChat = (id: string) => request<Chat>(`/api/chats/${encodeURIComponent(id)}`);
-export const voteChat = (id: string, choice: Choice) =>
-  post<Chat>(`/api/chats/${encodeURIComponent(id)}/vote`, { choice });
-export const sendFollowUp = (id: string, text: string) =>
-  post<{ turn: number }>(`/api/chats/${encodeURIComponent(id)}/messages`, { text });
-export const stopChat = (id: string) => post<Chat>(`/api/chats/${encodeURIComponent(id)}/stop`);
-export const getMyChats = () => request<ChatSummary[]>("/api/my/chats");
 export const logout = () => post<void>("/auth/logout");
 export const devLogin = (login: string) => post<Me>("/auth/dev-login", { login });
-
-export const chatFileUrl = (id: string, side: Side, path: string) =>
-  `/api/chats/${encodeURIComponent(id)}/files/${side}/${path.split("/").map(encodeURIComponent).join("/")}`;
 
 /** The ways to sign in that are set up on this server. */
 export type SignInMethods = { google: boolean; github: boolean; email: boolean };
@@ -319,48 +207,3 @@ export const setName = (name: string) => post<Me>("/api/me/name", { name });
 
 export const GOOGLE_LOGIN_URL = "/auth/google/login";
 export const GITHUB_LOGIN_URL = "/auth/github/login";
-export const CHATGPT_LOGIN_URL = "/auth/chatgpt/login";
-export const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
-
-/** Sends the browser to sign in; the start page restores what was typed in it afterwards. */
-export function signIn() {
-  markSigningIn();
-  window.location.assign("/signin");
-}
-
-function parse<T>(ev: Event): T | null {
-  try {
-    return JSON.parse((ev as MessageEvent<string>).data) as T;
-  } catch {
-    return null;
-  }
-}
-
-/** Follows a chat live. Returns a function that closes the stream. */
-export function openChatStream(
-  id: string,
-  onEvent: (e: ChatEvent) => void,
-  onStatus: (s: StreamStatus) => void,
-  onError?: () => void,
-  onFiles?: (files: ChatFiles) => void,
-): () => void {
-  const source = new EventSource(`/api/chats/${encodeURIComponent(id)}/stream`);
-  source.addEventListener("chat", (ev) => {
-    const e = parse<ChatEvent>(ev);
-    if (e) onEvent(e);
-  });
-  // each side's files, sent when they change: a side's files are stored as soon as that side ends
-  source.addEventListener("files", (ev) => {
-    const files = parse<ChatFiles>(ev);
-    if (files && Array.isArray(files.a) && Array.isArray(files.b)) onFiles?.(files);
-  });
-  source.addEventListener("status", (ev) => {
-    const status = parse<StreamStatus>(ev);
-    if (!status) return;
-    onStatus(status);
-    // The server ends the stream at a final status; stop EventSource from reconnecting.
-    if (["voted", "void", "auto"].includes(status.status)) source.close();
-  });
-  source.addEventListener("error", () => onError?.());
-  return () => source.close();
-}

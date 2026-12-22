@@ -2,7 +2,6 @@ import asyncio
 import json
 import logging
 import sys
-import uuid
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated
@@ -16,7 +15,7 @@ from ggskills.catalog.discover import discover_repos
 from ggskills.catalog.github import GitHub, get_token
 from ggskills.catalog.importer import backfill_categories, go_live, import_repos
 from ggskills.config import Settings
-from ggskills.db.models import Chat, GamePuzzle, Skill, SkillVersion
+from ggskills.db.models import GamePuzzle, Skill, SkillVersion
 from ggskills.db.session import make_engine, make_sessionmaker
 
 app = typer.Typer(no_args_is_help=True)
@@ -24,52 +23,16 @@ catalog = typer.Typer(no_args_is_help=True, help="Skill catalog commands.")
 app.add_typer(catalog, name="catalog")
 sandbox = typer.Typer(no_args_is_help=True, help="Sandbox commands.")
 app.add_typer(sandbox, name="sandbox")
-chat = typer.Typer(no_args_is_help=True, help="Chat admin commands.")
-app.add_typer(chat, name="chat")
 game = typer.Typer(no_args_is_help=True, help="Daily game commands.")
 app.add_typer(game, name="game")
+rounds_cli = typer.Typer(no_args_is_help=True, help="Repo round commands.")
+app.add_typer(rounds_cli, name="rounds")
 
 SEED_PATH = Path(__file__).resolve().parents[3] / "data" / "seed-skills.json"
 
 
 def _sessionmaker():
     return make_sessionmaker(make_engine(Settings().database_url))
-
-
-@app.command("gateway")
-def gateway_cmd(port: Annotated[int, typer.Option("--port")] = 8081) -> None:
-    """Run the model gateway (token-checked proxy to Anthropic/OpenAI)."""
-    import uvicorn
-
-    from ggskills.gateway.app import create_gateway_app
-
-    settings = Settings()
-    sessionmaker = make_sessionmaker(make_engine(settings.database_url))
-    uvicorn.run(create_gateway_app(settings, sessionmaker), host="0.0.0.0", port=port)
-
-
-def _make_finder(settings: Settings, sessionmaker):
-    """The skill finder: Gemini with meaning search, plain meaning search with no Gemini key, or none at all when
-    the embedding model can't load (fastembed isn't installed on Intel macOS; run the API in Docker there)."""
-    import logging
-
-    import httpx
-
-    from ggskills.finder.agent import GeminiFinder, PlainSearchFinder
-    from ggskills.finder.embed import FastEmbedder
-    from ggskills.finder.index import SkillIndex
-
-    log = logging.getLogger("ggskills.api")
-    try:
-        embedder = FastEmbedder(cache_dir=settings.embedding_cache_dir)
-    except Exception as exc:  # ImportError, or the model download failed
-        log.warning("skill finder is off: the embedding model didn't load (%s)", exc)
-        return None
-    index = SkillIndex(sessionmaker, embedder)
-    if not settings.gemini_api_key:
-        log.warning("GGSKILLS_GEMINI_API_KEY is not set: the skill finder gives plain search results, without reasons")
-        return PlainSearchFinder(index)
-    return GeminiFinder(httpx.AsyncClient(), api_key=settings.gemini_api_key, model=settings.finder_model, index=index)
 
 
 @app.command("api")
@@ -84,7 +47,7 @@ def api_cmd(
         ),
     ] = False,
 ) -> None:
-    """Run the web API: sign-in, chats and their live stream, voting, file previews, catalog, leaderboard."""
+    """Run the web API: sign-in, the daily game, repo rounds and their AI, and the skill library."""
     import logging
 
     import uvicorn
@@ -92,9 +55,7 @@ def api_cmd(
     from ggskills.api.app import create_app
     from ggskills.api.auth import GitHubOAuthClient
     from ggskills.api.signin import GoogleOAuthClient
-    from ggskills.chats.files import LocalFileStore
     from ggskills.mail import SmtpMailer
-    from ggskills.moderation import make_moderator
 
     logging.basicConfig(level=logging.INFO)
     log = logging.getLogger("ggskills.api")
@@ -103,7 +64,6 @@ def api_cmd(
         # Overrides the environment: a GitHub app in .env must not send a local visitor to GitHub.
         settings = settings.model_copy(update={"dev_login": True, "github_client_id": "", "github_client_secret": ""})
         log.warning("--dev: Sign in signs in as the local tester. Never use this on a public server")
-    moderator = make_moderator(settings)
     if not settings.github_client_id and not dev:
         log.warning("GGSKILLS_GITHUB_CLIENT_ID is not set: GitHub sign-in will not work")
     github = GitHubOAuthClient(
@@ -123,41 +83,11 @@ def api_cmd(
     api = create_app(
         settings,
         sessionmaker,
-        moderator,
-        LocalFileStore(Path(settings.files_dir)),
         github,
         google_oauth=google,
         mailer=SmtpMailer(settings) if settings.smtp_host else None,
-        skill_finder=_make_finder(settings, sessionmaker),
     )
-    # OAuth callback query strings contain short-lived authorization codes.
-    uvicorn.run(api, host="0.0.0.0", port=port, access_log=not settings.siwc_enabled)
-
-
-@chat.command("hide")
-def chat_hide_cmd(chat_id: str) -> None:
-    """Hide a chat: its page, stream and files 404 for everyone but its owner, and it leaves the leaderboard."""
-    try:
-        parsed = uuid.UUID(chat_id)
-    except ValueError:
-        raise typer.BadParameter(f"not a chat id: {chat_id}") from None
-
-    async def run() -> bool:
-        engine = make_engine(Settings().database_url)
-        try:
-            async with make_sessionmaker(engine)() as session:
-                row = await session.get(Chat, parsed)
-                if row is None:
-                    return False
-                row.hidden = True
-                await session.commit()
-                return True
-        finally:
-            await engine.dispose()
-
-    if not asyncio.run(run()):
-        raise typer.BadParameter(f"no such chat: {chat_id}")
-    typer.echo(f"hidden {chat_id}")
+    uvicorn.run(api, host="0.0.0.0", port=port)
 
 
 @game.command("add")
@@ -184,6 +114,64 @@ def game_add_cmd(
             for row in await store.add_days(session, days, first):
                 typer.echo(f"#{row.number}.{row.round}  {row.day}  {row.category}  {row.question}")
             await session.commit()
+
+    asyncio.run(run())
+
+
+@rounds_cli.command("add")
+def rounds_add_cmd(
+    folders: Annotated[list[Path], typer.Argument(help="Problem folders: problem.yaml, repo/, stage1/, stage2/, ...")],
+) -> None:
+    """Add repo round problems, or new versions of them. Keep the folders out of the repository: they hold the hidden
+    tests. A solution/ folder in them is never read."""
+    from ggskills.rounds import store
+
+    specs = []
+    for folder in folders:
+        try:
+            specs.append(store.read_problem(folder))
+        except store.ProblemError as exc:
+            raise typer.BadParameter(f"{folder}: {exc}") from None
+
+    async def run() -> None:
+        async with _sessionmaker()() as session:
+            for spec in specs:
+                row = await store.add_problem(session, spec)
+                tests = sum(len(t) for t in row.stage_tests)
+                typer.echo(
+                    f"#{row.number}  {row.slug}  {row.language}  {row.difficulty}  {len(row.stages)} parts, "
+                    f"{len(row.files)} files, {tests} hidden test files"
+                )
+            await session.commit()
+
+    asyncio.run(run())
+
+
+@rounds_cli.command("list")
+def rounds_list_cmd() -> None:
+    """List the repo round problems on the site."""
+    from ggskills.rounds import store
+
+    async def run() -> None:
+        async with _sessionmaker()() as session:
+            for p in await store.listed(session):
+                typer.echo(f"#{p.number}  {p.slug}  {p.language}  {p.difficulty}  {p.title}")
+
+    asyncio.run(run())
+
+
+@rounds_cli.command("remove")
+def rounds_remove_cmd(slugs: list[str]) -> None:
+    """Take problems off the list. Nothing is deleted: their versions, attempts and runs stay."""
+    from ggskills.rounds import store
+
+    async def run() -> None:
+        async with _sessionmaker()() as session:
+            for slug in slugs:
+                if not await store.retire(session, slug):
+                    raise typer.BadParameter(f"no problem {slug!r}")
+            await session.commit()
+        typer.echo(f"took {', '.join(slugs)} off the list")
 
     asyncio.run(run())
 
@@ -241,34 +229,24 @@ def game_results_cmd() -> None:
 
 @app.command("worker")
 def worker_cmd() -> None:
-    """Run the chat worker: claims queued chats and runs them, within the concurrency and spend limits."""
+    """Run the worker: it runs the tests of repo rounds in sandboxes."""
     import logging
     import signal
 
-    from ggskills.chats.files import LocalFileStore
-    from ggskills.chats.runner import RunnerDeps, SandboxRegistry
-    from ggskills.harness.registry import harnesses
     from ggskills.sandbox.docker import DockerSandboxProvider
     from ggskills.worker import worker_loop
 
     logging.basicConfig(level=logging.INFO)
     settings = Settings()
     sessionmaker = make_sessionmaker(make_engine(settings.database_url))
-    deps = RunnerDeps(
-        sessionmaker=sessionmaker,
-        provider=DockerSandboxProvider(settings.sandbox_image, settings.sandbox_network),
-        harnesses=harnesses(settings),
-        files=LocalFileStore(Path(settings.files_dir)),
-        settings=settings,
-        registry=SandboxRegistry(sessionmaker),
-    )
+    provider = DockerSandboxProvider(settings.sandbox_image, settings.sandbox_network)
 
     async def run() -> None:
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stop.set)
-        await worker_loop(deps, stop=stop)
+        await worker_loop(sessionmaker, provider, settings, stop=stop)
 
     asyncio.run(run())
 
@@ -356,23 +334,6 @@ def categorize_cmd(all_skills: Annotated[bool, typer.Option("--all", help="Redo 
         async with _sessionmaker()() as session:
             updated = await backfill_categories(session, tag, all_skills=all_skills)
         typer.echo(f"categorised={updated}")
-
-    asyncio.run(run())
-
-
-@catalog.command("embed")
-def embed_cmd() -> None:
-    """Embed listed skills for the skill finder: new ones and changed ones. Run after import or categorize."""
-    from ggskills.finder.embed import FastEmbedder, embed_catalog
-
-    settings = Settings()
-    embedder = FastEmbedder(cache_dir=settings.embedding_cache_dir)
-
-    async def run() -> None:
-        async with _sessionmaker()() as session:
-            embedded = await embed_catalog(session, embedder)
-            await session.commit()
-        typer.echo(f"embedded={embedded}")
 
     asyncio.run(run())
 

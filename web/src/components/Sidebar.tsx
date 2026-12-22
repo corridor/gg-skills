@@ -1,13 +1,10 @@
-import { useState } from "react";
 import { Link, NavLink, useLocation } from "react-router";
-import { type ChatSummary, disconnectChatGPT, type Me } from "../api";
+import type { Me } from "../api";
 import { ThemeToggle } from "./ThemeToggle";
 
 type Props = {
   me: Me | null;
-  chats: ChatSummary[];
   onSignOut: () => void;
-  onDisconnect: () => void;
   /** On a phone the sidebar is a drawer; this says whether it is slid in. */
   open?: boolean;
 };
@@ -28,23 +25,8 @@ const icon = (children: React.ReactNode) => (
   </svg>
 );
 
-export function Sidebar({ me, chats, onSignOut, onDisconnect, open = false }: Props) {
-  const [disconnecting, setDisconnecting] = useState(false);
-  const [disconnectFailed, setDisconnectFailed] = useState(false);
+export function Sidebar({ me, onSignOut, open = false }: Props) {
   const { pathname } = useLocation();
-
-  const disconnect = async () => {
-    setDisconnecting(true);
-    setDisconnectFailed(false);
-    try {
-      await disconnectChatGPT();
-      onDisconnect();
-    } catch {
-      setDisconnectFailed(true);
-    } finally {
-      setDisconnecting(false);
-    }
-  };
 
   return (
     <aside className={open ? "sidebar open" : "sidebar"} aria-label="Sidebar">
@@ -65,38 +47,19 @@ export function Sidebar({ me, chats, onSignOut, onDisconnect, open = false }: Pr
           )}
           Play
         </NavLink>
-        <NavLink to="/leaderboard" className="nav-link">
+        <NavLink to="/rounds" className="nav-link">
           {icon(
             <>
-              <path d="M7 4h10v6a5 5 0 0 1-10 0z" />
-              <path d="M7 6H4a3 3 0 0 0 3 4M17 6h3a3 3 0 0 1-3 4M12 15v5M8 20h8" />
+              <path d="M8 7l-5 5 5 5" />
+              <path d="M16 7l5 5-5 5" />
+              <path d="M13.5 4l-3 16" />
             </>,
           )}
-          Leaderboard
-        </NavLink>
-        <NavLink to="/test" className="nav-link">
-          {icon(
-            <>
-              <path d="M12 5v14" />
-              <path d="M5 12h14" />
-            </>,
-          )}
-          Test a skill
+          Repo rounds
         </NavLink>
         <NavLink to="/library" className="nav-link">
-          {icon(<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />)}
-          Library
-        </NavLink>
-        <NavLink to="/ratings" className="nav-link">
-          {icon(
-            <>
-              <path d="M4 20V10" />
-              <path d="M10 20V4" />
-              <path d="M16 20v-7" />
-              <path d="M22 20H2" />
-            </>,
-          )}
-          Skill ratings
+          {icon(<path d="M13 2L4 14h7l-1 8 9-12h-7z" />)}
+          Skills
         </NavLink>
         {me && (
           <NavLink to="/settings" className="nav-link">
@@ -110,32 +73,10 @@ export function Sidebar({ me, chats, onSignOut, onDisconnect, open = false }: Pr
           </NavLink>
         )}
       </nav>
-      {me && chats.length > 0 && (
-        <nav aria-label="Your chats" className="nav history">
-          <p className="nav-heading">Your chats</p>
-          {chats.map((b) => (
-            <NavLink key={b.id} to={`/c/${b.id}`} className="nav-link nav-chat" title={b.title}>
-              {b.title}
-            </NavLink>
-          ))}
-        </nav>
-      )}
       <div className="sidebar-foot">
         {me ? (
           <>
             <span className="who">{me.name ? `Signed in as ${me.name}` : "Signed in"}</span>
-            {me.chatgpt_connected && (
-              <>
-                <button type="button" className="btn-outlined" onClick={disconnect} disabled={disconnecting}>
-                  Disconnect ChatGPT
-                </button>
-                {disconnectFailed && (
-                  <p className="error" role="alert">
-                    Couldn't disconnect ChatGPT. Try again.
-                  </p>
-                )}
-              </>
-            )}
             <button type="button" className="btn-outlined" onClick={onSignOut}>
               Sign out
             </button>

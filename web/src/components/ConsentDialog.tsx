@@ -17,8 +17,11 @@ export function ConsentDialog({ busy, onAgree, onCancel }: Props) {
   return (
     <div className="scrim">
       <div className="dialog" role="dialog" aria-modal="true" aria-labelledby="consent-title">
-        <h2 id="consent-title">Before your first chat</h2>
-        <p>Don't paste secrets into your task.</p>
+        <h2 id="consent-title">Before your first message</h2>
+        <p>
+          GG Skills keeps your messages, the AI's replies and the files it changes. Don't paste secrets into
+          them.
+        </p>
         <div className="dialog-actions">
           <button type="button" className="btn-outlined" onClick={onCancel}>
             Cancel

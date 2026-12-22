@@ -3,9 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router";
 import type { ShellContext } from "../App";
 import type { BetterPlay, Game, GameAnswer, GameBoard, GamePlay, ImposterPlay, Me } from "../api";
-import { keepDraft, markSigningIn } from "../draft";
 import { GameLeaderboardPage } from "./GameLeaderboardPage";
-import { HomePage } from "./GamePage";
+import { GamePage } from "./GamePage";
 
 const me = { name: "octocat", github_login: "octocat" } as Me;
 const texts = ["one", "two", "three", "four", "robot"];
@@ -141,8 +140,7 @@ const renderAt = (path: string, user: Me | null = null) =>
     <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route element={<Outlet context={{ me: user, meReady: true } as ShellContext} />}>
-          <Route index element={<HomePage />} />
-          <Route path="test" element={<p>the composer</p>} />
+          <Route index element={<GamePage />} />
           <Route path="leaderboard" element={<GameLeaderboardPage />} />
         </Route>
       </Routes>
@@ -434,32 +432,6 @@ describe("the game", () => {
     renderAt("/");
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("button", { name: "Play" })).toBeInTheDocument();
-  });
-
-  it("sends someone back from sign-in with a draft to Test a skill", async () => {
-    mockApi({});
-    keepDraft({ task: "Make a deck", prompt: "", mode: "test" });
-    markSigningIn();
-    renderAt("/");
-    expect(await screen.findByText("the composer")).toBeInTheDocument();
-  });
-
-  it("is still the game for someone who gave up on signing in", async () => {
-    mockApi({
-      "/api/game": { body: game([]) },
-      "/api/game/leaderboard": { body: { days_left: 4, rows: [], levels: [] } },
-    });
-    keepDraft({ task: "Make a deck", prompt: "", mode: "test" });
-    markSigningIn();
-    renderAt("/leaderboard");
-    await userEvent.click(await screen.findByRole("link", { name: "Be the first" }));
-    expect(await screen.findByRole("button", { name: "Play" })).toBeInTheDocument();
-  });
-
-  it("sends a failed ChatGPT connection to Test a skill", async () => {
-    mockApi({});
-    renderAt("/?chatgpt=unavailable");
-    expect(await screen.findByText("the composer")).toBeInTheDocument();
   });
 });
 

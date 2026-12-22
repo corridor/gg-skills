@@ -24,18 +24,17 @@ const SORTS: { value: SkillSort; label: string }[] = [
 export type LoadCategories = (signal: AbortSignal) => Promise<SkillCategories>;
 
 type Props = {
-  onPick: (skill: Skill) => void;
   search: SearchSkills;
   loadCategories: LoadCategories;
 };
 
 const nf = new Intl.NumberFormat("en-US");
 
-export const starsLabel = (n: number) =>
+const starsLabel = (n: number) =>
   n >= 1000 ? `${Math.round(n / 1000)}k stars` : n === 1 ? "1 star" : `${n} stars`;
 
-/** The whole catalog: search it, filter by category, and pick a skill to try. */
-export function SkillLibrary({ onPick, search, loadCategories }: Props) {
+/** The whole catalog: search it, and filter by category or stars. */
+export function SkillLibrary({ search, loadCategories }: Props) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
   const [minStars, setMinStars] = useState(0);
@@ -175,22 +174,12 @@ export function SkillLibrary({ onPick, search, loadCategories }: Props) {
           <ul className={state === "loading" ? "skill-cards stale" : "skill-cards"}>
             {skills.map((s) => (
               <li key={s.id} className="skill-card">
-                <button
-                  type="button"
-                  className="skill-card-main"
-                  aria-label={`Try ${s.name}`}
-                  onClick={() => onPick(s)}
-                >
-                  <span className="skill-card-name">{s.name}</span>
-                  <span className="skill-card-repo">
-                    {s.repo}
-                    {s.stars > 0 && ` · ${starsLabel(s.stars)}`}
-                  </span>
-                  {s.description && <span className="skill-card-desc">{s.description}</span>}
-                  <span className="skill-card-try" aria-hidden="true">
-                    Try it →
-                  </span>
-                </button>
+                <h2>{s.name}</h2>
+                <p className="skill-card-repo">
+                  {s.repo}
+                  {s.stars > 0 && ` · ${starsLabel(s.stars)}`}
+                </p>
+                {s.description && <p className="skill-card-desc">{s.description}</p>}
                 <SourceLink href={s.source_url} name={s.name} />
               </li>
             ))}

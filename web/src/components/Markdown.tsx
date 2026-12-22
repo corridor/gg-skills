@@ -1,43 +1,13 @@
 import type { Element, ElementContent, Root, Text } from "hast";
-import {
-  type ComponentProps,
-  createContext,
-  isValidElement,
-  type ReactNode,
-  useContext,
-  useState,
-} from "react";
+import { type ComponentProps, isValidElement, type ReactNode, useState } from "react";
 import "katex/dist/katex.min.css";
 import ReactMarkdown, { type Components, defaultUrlTransform, type Options } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import { resolvePath } from "./bundle";
 import { rehypeHighlightCode } from "./highlight";
 import { opensRendered, RichView, richKind, VIEW_LABEL } from "./RichBlocks";
 import { prismStyle } from "./reveal";
-
-/** The files an answer made, so the answer's text can show its own images. */
-export type FileRefs = {
-  files: string[];
-  url: (path: string) => string;
-  open?: (path: string) => void;
-};
-
-const FilesContext = createContext<FileRefs | null>(null);
-
-/** The answer file `ref` names: by path (absolute in the sandbox's /workspace, or relative), else by a unique name. */
-export function findFile(ref: string, files: string[]): string | null {
-  const clean = ref
-    .trim()
-    .replace(/^file:\/\//, "")
-    .replace(/^\/workspace\//, "/");
-  const path = resolvePath("", clean);
-  if (path && files.includes(path)) return path;
-  const name = clean.split(/[?#]/)[0].split("/").pop();
-  const named = name ? files.filter((f) => f.split("/").pop() === name) : [];
-  return named.length === 1 ? named[0] : null;
-}
 
 const DATA_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|svg\+xml)[;,]/i;
 
@@ -101,23 +71,10 @@ function CodeBlock({ children, ...rest }: ComponentProps<"pre">) {
   );
 }
 
-/** An answer's image: its own files and embedded data images show; anything remote stays a link (no tracking). */
+/** Embedded data images show; anything remote stays a link (no tracking). */
 function AnswerImage({ src, alt }: { src?: unknown; alt?: string }) {
-  const refs = useContext(FilesContext);
   if (typeof src !== "string" || !src) return null;
   if (DATA_IMAGE.test(src)) return <img className="md-img" src={src} alt={alt ?? ""} />;
-  const path = refs ? findFile(src, refs.files) : null;
-  if (refs && path) {
-    const img = <img className="md-img" src={refs.url(path)} alt={alt || path} loading="lazy" />;
-    const open = refs.open;
-    return open ? (
-      <button type="button" className="md-img-open" title={`Open ${path}`} onClick={() => open(path)}>
-        {img}
-      </button>
-    ) : (
-      img
-    );
-  }
   return (
     <a href={src} target="_blank" rel="noopener noreferrer nofollow">
       {alt || src}
@@ -202,28 +159,26 @@ export function rehypePrismTail(ages: number[]) {
 }
 
 /**
- * Renders agent output as GitHub-flavored markdown with LaTeX math, Mermaid diagrams, SVG drawings, HTML previews,
- * and the answer's own images. Raw HTML in the text is not rendered. `tail` styles the newest letters while the
- * answer is still being written.
+ * Renders agent output as GitHub-flavored markdown with LaTeX math, Mermaid diagrams, SVG drawings and HTML
+ * previews. Raw HTML in the text is not rendered. `tail` styles the newest letters while the answer is still being
+ * written.
  */
-export function Markdown({ text, files, tail }: { text: string; files?: FileRefs; tail?: number[] }) {
+export function Markdown({ text, tail }: { text: string; tail?: number[] }) {
   const rehypePlugins: NonNullable<Options["rehypePlugins"]> = [
     [rehypeKatex, katexOptions],
     rehypeHighlightCode,
   ];
   if (tail && tail.length > 0) rehypePlugins.push([rehypePrismTail, tail]);
   return (
-    <FilesContext.Provider value={files ?? null}>
-      <div className="md">
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkMath]}
-          rehypePlugins={rehypePlugins}
-          components={components}
-          urlTransform={urlTransform}
-        >
-          {normalizeMath(text)}
-        </ReactMarkdown>
-      </div>
-    </FilesContext.Provider>
+    <div className="md">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={rehypePlugins}
+        components={components}
+        urlTransform={urlTransform}
+      >
+        {normalizeMath(text)}
+      </ReactMarkdown>
+    </div>
   );
 }

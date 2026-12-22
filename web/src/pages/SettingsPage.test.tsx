@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router";
 import type { ShellContext } from "../App";
 import type { AdminSpend, Me, Spend, Usage } from "../api";
@@ -14,19 +14,19 @@ const spend = (cost_usd: number, input_tokens = 1000): Spend => ({
 const me = (is_admin: boolean): Me => ({
   name: "ana",
   github_login: "ana",
+  email: null,
+  picture: null,
   is_admin,
   consented: true,
-  chatgpt_connected: false,
-  chatgpt_welcome_pending: false,
 });
 
-function mockApi(usage: Usage, site?: AdminSpend) {
+function mockApi(usage?: Usage, site?: AdminSpend) {
   const urls: string[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
       urls.push(url);
-      if (url === "/api/me/usage") return json(usage);
+      if (url === "/api/me/usage" && usage) return json(usage);
       if (url === "/api/admin/spend" && site) return json(site);
       return new Response(JSON.stringify({ error: "admin_only" }), { status: 403 });
     }),
@@ -38,9 +38,7 @@ function renderPage(user: Me) {
   const context: ShellContext = {
     me: user,
     signOut: () => {},
-    onDisconnect: () => {},
     refreshMe: () => {},
-    refreshChats: () => {},
   };
   render(
     <MemoryRouter>
@@ -56,23 +54,33 @@ function renderPage(user: Me) {
 const resets = "2026-12-07T00:00:00+00:00";
 
 describe("SettingsPage", () => {
-  it("shows a visitor only their meter, and never asks for site spend", async () => {
-    const urls = mockApi({ limited: true, used: 0.25, resets_at: resets });
+  it("shows a visitor only their account", async () => {
+    const urls = mockApi();
     renderPage(me(false));
-    expect(await screen.findByRole("progressbar", { name: "Daily limit used" })).toHaveAttribute(
-      "aria-valuenow",
-      "25",
-    );
-    expect(screen.queryByText("Site spending")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("region")).toHaveLength(1);
+    expect(screen.getByRole("region", { name: "Account" })).toBeInTheDocument();
     expect(screen.queryByText("Admin")).not.toBeInTheDocument();
-    expect(urls).not.toContain("/api/admin/spend");
+    expect(urls).toEqual([]);
+  });
+
+  it("shows someone from Google with their picture and address, or a letter if the picture is gone", async () => {
+    mockApi();
+    const picture = "https://pictures.test/ann";
+    renderPage({ ...me(false), name: "Ann", github_login: null, email: "ann@example.com", picture });
+    const account = screen.getByRole("region", { name: "Account" });
+    expect(within(account).getByText(/ann@example\.com/)).toBeInTheDocument();
+    const image = within(account).getByRole("presentation");
+    expect(image).toHaveAttribute("src", picture);
+    // Google turns down pictures asked for with a page's address
+    expect(image).toHaveAttribute("referrerpolicy", "no-referrer");
+    fireEvent.error(image);
+    expect(within(account).queryByRole("presentation")).not.toBeInTheDocument();
+    expect(within(account).getByText("A")).toBeInTheDocument();
   });
 
   it("shows an admin exact costs and tokens, for them and the whole site", async () => {
     mockApi(
       {
-        limited: false,
-        resets_at: resets,
         today: spend(0.0412),
         this_month: spend(1.5, 9000),
         all_time: spend(2.25, 19000),

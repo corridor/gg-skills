@@ -1,69 +1,68 @@
 /**
  * gg-login (its own package, github.com/corridor/gg-login): the small program a visitor runs on their own computer
- * so chats use the Claude Code and Codex CLIs they are already signed in to, on their own subscription. It listens
+ * so a round's AI uses the Claude Code or Codex they are already signed in to, on their own subscription. It listens
  * on 127.0.0.1 only and answers only sites the visitor approved.
  *
- * This page drives each turn: it claims the turn from GG Skills, hands each side's run to gg-login, forwards the
- * CLI's output lines to GG Skills as they come, then uploads the files the side made and reports how it ended.
+ * This page drives each turn: it claims the turn from GG Skills, hands the run to gg-login, forwards the CLI's output
+ * lines to GG Skills as they come, then reports how it ended and the files it left.
  */
-import { createClient, type Exit, type Health } from "gg-login/client";
-import { ApiError, type Side } from "./api";
+import { type Cli, createClient, type Exit, type Health, type RunSpec } from "gg-login/client";
+import { version } from "gg-login/package.json";
+import { post } from "./api";
+import { chatPath } from "./rounds";
 
 export const GG_LOGIN_PORT = 5180;
 const gg = createClient({ url: `http://127.0.0.1:${GG_LOGIN_PORT}` });
-/** How to start gg-login for this site: downloaded from the site itself, already allowed to answer it. */
+/** gg-login's program, in the version this page's client is from. It comes from its own repository because the live
+ * site is behind a browser check that turns curl away. */
+const PROGRAM = `https://raw.githubusercontent.com/corridor/gg-login/v${version}/bin/gg-login.mjs`;
+/** How to start gg-login for this site, already allowed to answer it. */
 export const ggLoginCommand = (origin = window.location.origin) =>
-  `curl -fsSL ${origin}/gg-login.mjs | node --input-type=module - --allow ${origin}`;
+  `curl -fsSL ${PROGRAM} | node --input-type=module - --allow ${origin}`;
 
 /** gg-login's CLI ids, by GG Skills harness id. */
-export const LOCAL_CLI: Record<string, "claude" | "codex"> = { "claude-code": "claude", codex: "codex" };
+export const LOCAL_CLI: Record<string, Cli> = { "claude-code": "claude", codex: "codex" };
 
 export type BridgeHealth = Health;
 
-type RunSpec = {
-  side: Side;
-  workspace: string;
-  cli: "claude" | "codex";
-  model: string;
-  prompt: string;
-  resume?: string;
-  skill?: { name: string; files: Record<string, string> } | null;
-};
-type Claim = { run_id: string; turn: number; timeout_s: number; runs: RunSpec[] };
+type Claim = { run_id: string; turn: number; run: RunSpec };
 
 /** gg-login's status, or null when it isn't running (or this browser can't reach it). Until the visitor approves
  * this site, it answers with `allowed: false` and asks them in its terminal. */
 export const checkBridge = (signal?: AbortSignal): Promise<BridgeHealth | null> => gg.health(signal);
 
-async function api<T>(path: string, init: RequestInit): Promise<T> {
-  const res = await fetch(path, { credentials: "same-origin", ...init });
-  const text = await res.text();
-  let body: unknown;
-  try {
-    body = text ? JSON.parse(text) : undefined;
-  } catch {
-    body = text;
-  }
-  if (!res.ok) throw new ApiError(res.status, body);
-  return body as T;
-}
-
-const json = (data: unknown): RequestInit => ({
-  method: "POST",
-  headers: { "Content-Type": "application/json", Accept: "application/json" },
-  body: JSON.stringify(data),
-});
-
-const base = (chatId: string) => `/api/chats/${encodeURIComponent(chatId)}/local`;
-
 const FLUSH_MS = 300;
 const MAX_BATCH = 200;
 const HEARTBEAT_MS = 30_000;
+/** gg-login lists no more files than this. */
+const MAX_LISTED = 100;
 
-/** Runs one side on gg-login and relays it to GG Skills. Never throws: a failure is reported as the side's end. */
-async function runSide(chatId: string, claim: Claim, spec: RunSpec, signal: AbortSignal): Promise<void> {
-  const { run_id } = claim;
-  const side = spec.side;
+/** The text files a run left, and whether that is every file there: null when they can't be read at all. */
+async function filesLeft(workspace: string) {
+  const files: Record<string, string> = {};
+  const listed = await gg.files(workspace);
+  let complete = listed.length < MAX_LISTED;
+  for (const { path } of listed) {
+    const blob = await gg.file(workspace, path);
+    if (!blob) {
+      complete = false;
+      continue;
+    }
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        await blob.arrayBuffer(),
+      );
+      if (!text.includes("\0")) files[path] = text;
+    } catch {
+      // not text, such as a cache: a round holds only text files
+    }
+  }
+  return listed.length > 0 ? { files, files_complete: complete } : { files: null };
+}
+
+/** Runs a claimed turn on gg-login and relays it to GG Skills. True if the turn has to be claimed and run again. */
+async function runTurn(chatId: string, claim: Claim, signal: AbortSignal): Promise<boolean> {
+  const { run_id, run } = claim;
   let pending: string[] = [];
   let sending: Promise<unknown> = Promise.resolve();
   let lastSent = Date.now();
@@ -72,7 +71,7 @@ async function runSide(chatId: string, claim: Claim, spec: RunSpec, signal: Abor
     pending = [];
     lastSent = Date.now();
     // one batch at a time, in order
-    sending = sending.then(() => api(`${base(chatId)}/${side}/lines`, json({ run_id, lines })));
+    sending = sending.then(() => post(chatPath(chatId, "lines"), { run_id, lines }));
     return sending;
   };
   const timer = setInterval(() => {
@@ -81,59 +80,29 @@ async function runSide(chatId: string, claim: Claim, spec: RunSpec, signal: Abor
 
   let exit: Exit;
   try {
-    exit = await gg.run(
-      { ...spec, timeout_s: claim.timeout_s },
-      {
-        signal,
-        onLine: (line) => {
-          pending.push(line);
-          if (pending.length >= MAX_BATCH) void send().catch(() => {});
-        },
+    exit = await gg.run(run, {
+      signal,
+      onLine: (line) => {
+        pending.push(line);
+        if (pending.length >= MAX_BATCH) void send().catch(() => {});
       },
-    );
+    });
   } finally {
     clearInterval(timer);
   }
-  if (exit.error === "stopped" && signal.aborted) return; // the chat was stopped or the page left: nothing to report
-  try {
-    await send();
-    await uploadFiles(chatId, run_id, spec);
-  } catch (e) {
-    // the run is over on GG Skills' side (stopped, or cut off): nothing more to report
-    if (e instanceof ApiError && e.status === 409) return;
-  }
-  try {
-    await api(
-      `${base(chatId)}/${side}/done`,
-      json({
-        run_id,
-        exit_code: exit.exit_code,
-        error: exit.error,
-        version: exit.version ?? null,
-        message: exit.message ?? null,
-      }),
-    );
-  } catch {
-    // the sweep ends the turn if this never lands
-  }
-}
-
-async function uploadFiles(chatId: string, runId: string, spec: RunSpec) {
-  for (const f of await gg.files(spec.workspace)) {
-    const data = await gg.file(spec.workspace, f.path);
-    if (!data) continue;
-    const path = f.path.split("/").map(encodeURIComponent).join("/");
-    try {
-      await api(`${base(chatId)}/${spec.side}/files/${path}?run_id=${encodeURIComponent(runId)}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/octet-stream" },
-        body: data,
-      });
-    } catch (e) {
-      // a file over the caps is skipped, as a server sandbox skips it; a finished run stops the upload
-      if (e instanceof ApiError && e.status === 409) throw e;
-    }
-  }
+  if (signal.aborted) return false; // stopped: nothing to report
+  await send();
+  const ran = exit.error !== "workspace_gone" && exit.error !== "cli_missing";
+  const left = ran ? await filesLeft(run.workspace).catch(() => ({ files: null })) : { files: null };
+  const { again } = await post<{ again: boolean }>(chatPath(chatId, "done"), {
+    run_id,
+    exit_code: exit.exit_code,
+    error: exit.error === "not_allowed" || exit.error === "busy" ? "failed" : exit.error,
+    version: exit.version ?? null,
+    message: exit.message ?? null,
+    ...left,
+  });
+  return again;
 }
 
 // A turn is claimed once per page load: claiming it again means it was cut off. Runs belong to the page, not to a
@@ -143,8 +112,8 @@ const started = new Set<string>();
 const active = new Map<string, AbortController>();
 
 /**
- * Claims the chat's current turn and runs it on gg-login, once per turn. Resolves when every side has reported;
- * rejects with the claim's ApiError (for instance 409 "interrupted" after a reload mid-turn).
+ * Claims the chat's current turn and runs it on gg-login, once per turn. Resolves when it has been reported; rejects
+ * with the ApiError of a step GG Skills refused (for instance 409 "interrupted" after a reload mid-turn).
  */
 export async function startLocalTurn(chatId: string, turn: number): Promise<void> {
   const key = `${chatId}:${turn}`;
@@ -153,20 +122,17 @@ export async function startLocalTurn(chatId: string, turn: number): Promise<void
   const controller = new AbortController();
   active.set(chatId, controller);
   try {
-    const claim = await api<Claim>(`${base(chatId)}/claim`, {
-      method: "POST",
-      headers: { Accept: "application/json" },
-    });
-    await Promise.all(claim.runs.map((spec) => runSide(chatId, claim, spec, controller.signal)));
+    let again = true;
+    while (again && !controller.signal.aborted) {
+      again = await runTurn(chatId, await post<Claim>(chatPath(chatId, "claim")), controller.signal);
+    }
   } finally {
     if (active.get(chatId) === controller) active.delete(chatId);
   }
 }
 
-/** Stops the chat's run on gg-login (its owner stopped the chat); gg-login stops the CLIs. */
+/** Stops the chat's run on gg-login, once the visitor has stopped the turn; gg-login stops the CLI. */
 export function stopLocalTurn(chatId: string) {
   active.get(chatId)?.abort();
   active.delete(chatId);
 }
-
-export const isLocalTurnActive = (chatId: string) => active.has(chatId);

@@ -1,4 +1,4 @@
-import { chooseTheme, currentTheme, startTheme } from "./theme";
+import { chooseTheme, currentTheme, showTheme, startTheme } from "./theme";
 
 beforeEach(() => {
   localStorage.clear();
@@ -19,4 +19,12 @@ test("a pick is kept for next time", () => {
   document.documentElement.removeAttribute("data-theme");
   startTheme();
   expect(currentTheme()).toBe("dark");
+});
+
+test("a page's own theme isn't remembered", () => {
+  chooseTheme("light");
+  showTheme("dark");
+  expect(currentTheme()).toBe("dark");
+  startTheme();
+  expect(currentTheme()).toBe("light");
 });

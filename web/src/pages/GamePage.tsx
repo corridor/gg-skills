@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, Navigate, useLocation, useOutletContext } from "react-router";
+import { Link, useOutletContext } from "react-router";
 import type { ShellContext } from "../App";
 import { ApiError, type Game, type GamePlay, getGame, guessGame, pauseRound, startRound } from "../api";
 import { BetterAnswers, BetterVerdict } from "../components/BetterRound";
@@ -8,20 +8,7 @@ import { ImposterAnswers, ImposterVerdict } from "../components/ImposterRound";
 import { Prologue } from "../components/Prologue";
 import { RoundText } from "../components/RoundText";
 import { SignInCard } from "../components/SignInCard";
-import { returnedDraft } from "../draft";
 import { clock, reducedMotion, shareText, wait } from "../game";
-
-/**
- * The front page: the game, unless the visitor is back from a sign-in they began on Test a skill. Google and GitHub
- * bring them back as a new visit ("default"); someone who gave up on signing in and pressed Play wants the game.
- */
-export function HomePage() {
-  const { search, key } = useLocation();
-  const [elsewhere] = useState(
-    () => (key === "default" && returnedDraft() !== null) || new URLSearchParams(search).has("chatgpt"),
-  );
-  return elsewhere ? <Navigate to={`/test${search}`} replace /> : <GamePage />;
-}
 
 const GAMES = { imposter: "Imposter", better: "Pick your partner" };
 

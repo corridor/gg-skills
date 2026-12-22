@@ -7,6 +7,7 @@ import "./styles/corridor-tokens.css";
 import "./styles/paper.css";
 import "./styles/app.css";
 import "./styles/game.css";
+import "./styles/rounds.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";

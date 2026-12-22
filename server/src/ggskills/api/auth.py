@@ -24,7 +24,6 @@ from ggskills import billing
 from ggskills.config import Settings
 from ggskills.db.models import User
 from ggskills.game.store import join_player
-from ggskills.siwc.store import is_connected
 
 log = logging.getLogger(__name__)
 
@@ -34,8 +33,6 @@ SESSION_USER = "uid"
 SESSION_STATE = "oauth_state"
 # the browser's player in the daily game, until it signs in
 SESSION_PLAYER = "player"
-# the first name Google gave, to start from when choosing a name
-SESSION_SUGGESTED_NAME = "suggested_name"
 DEV_ACCOUNT_AGE = timedelta(days=400)
 LOCAL_TESTER = "local-tester"
 
@@ -142,6 +139,10 @@ def admin_email(emails: tuple[str, ...], domain: str) -> str | None:
     return next((e for e in emails if domain and e.casefold().endswith(suffix)), None)
 
 
+def admin_by_login(login: str | None, settings: Settings) -> bool:
+    return login is not None and login.casefold() in {a.casefold() for a in settings.admin_github_logins}
+
+
 def _utc(value: str) -> datetime:
     parsed = datetime.fromisoformat(value)
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
@@ -159,14 +160,13 @@ async def current_user(request: Request, session: AsyncSession) -> User | None:
 
 
 async def me_json(settings: Settings, session: AsyncSession, user: User) -> dict[str, Any]:
-    connected = settings.siwc_enabled and await is_connected(session, user.id, client_id=settings.siwc_client_id)
     return {
         "name": user.name or user.login,
         "github_login": user.login,
+        "email": user.sign_in_email,
+        "picture": user.picture,
         "is_admin": user.is_admin,
         "consented": user.consented_at is not None,
-        "chatgpt_connected": connected,
-        "chatgpt_welcome_pending": connected and not user.chatgpt_welcome_seen,
     }
 
 
@@ -285,7 +285,7 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
             return error_response(502, "github_unavailable")
         async with sessionmaker() as session:
             email = admin_email(gh.emails, settings.admin_email_domain)
-            listed = gh.login.casefold() in {a.casefold() for a in settings.admin_github_logins}
+            listed = admin_by_login(gh.login, settings)
             await _add_github(session, await current_user(request, session), gh.id)
             user = await _upsert_user(session, gh.id, gh.login, gh.created_at, email, admin_login=listed)
             await join_browsers_player(request, session, user)
@@ -320,38 +320,29 @@ def router(settings: Settings, sessionmaker: Sessionmaker, github: GitHubOAuth) 
             if user is None:
                 return error_response(401, "login_required")
             body = await me_json(settings, session, user)
-            if body["name"] is None:
-                body["suggested_name"] = request.session.get(SESSION_SUGGESTED_NAME, "")
             return JSONResponse(body, headers={"Cache-Control": "private, no-store"})
 
     @r.get("/api/me/usage")
     async def usage(request: Request) -> Response:
-        """Visitors see only how much of today's limit they've used; admins have no limit and see tokens and cost."""
+        """What an admin's own chats cost, back when chats ran on our API keys."""
         async with sessionmaker() as session:
             user = await current_user(request, session)
             if user is None:
                 return error_response(401, "login_required")
-            resets = billing.resets_at().isoformat()
-            if not billing.unlimited(user):
-                used = await billing.usage_fraction(session, settings, user)
-                body: dict[str, Any] = {"limited": True, "used": round(used, 4), "resets_at": resets}
-            else:
-                today = await billing.spend_by_model(session, settings, since=billing.midnight_utc(), user_id=user.id)
-                month = await billing.spend_by_model(
-                    session, settings, since=billing.month_start_utc(), user_id=user.id
-                )
-                ever = await billing.spend_by_model(session, settings, user_id=user.id)
-                body = {
-                    "limited": False,
-                    "resets_at": resets,
-                    "today": _spend_json(billing.total(today)),
-                    "this_month": _spend_json(billing.total(month)),
-                    "all_time": _spend_json(billing.total(ever)),
-                    "by_model": [
-                        {"model": model, **_spend_json(spend)}
-                        for model, spend in sorted(ever.items(), key=lambda kv: -kv[1].cost_usd)
-                    ],
-                }
+            if not user.is_admin:
+                return error_response(403, "admin_only")
+            today = await billing.spend_by_model(session, settings, since=billing.midnight_utc(), user_id=user.id)
+            month = await billing.spend_by_model(session, settings, since=billing.month_start_utc(), user_id=user.id)
+            ever = await billing.spend_by_model(session, settings, user_id=user.id)
+            body = {
+                "today": _spend_json(billing.total(today)),
+                "this_month": _spend_json(billing.total(month)),
+                "all_time": _spend_json(billing.total(ever)),
+                "by_model": [
+                    {"model": model, **_spend_json(spend)}
+                    for model, spend in sorted(ever.items(), key=lambda kv: -kv[1].cost_usd)
+                ],
+            }
             return JSONResponse(body, headers={"Cache-Control": "private, no-store"})
 
     @r.get("/api/admin/spend")

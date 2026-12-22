@@ -249,7 +249,7 @@ export function SignInCard({ title, why, onChange }: { title: string; why?: stri
     <section className="signin" aria-label="Sign in">
       <h2>{me ? "What's your name?" : title}</h2>
       {me ? (
-        <NameForm initial={me.suggested_name ?? ""} onSaved={changed} />
+        <NameForm initial="" onSaved={changed} />
       ) : sent ? (
         <Code {...sent} onSignedIn={changed} onBack={() => setSent(null)} />
       ) : (

@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { Link, useOutletContext } from "react-router";
 import type { ShellContext } from "../App";
-import { type AdminSpend, disconnectChatGPT, getAdminSpend, getUsage, type Spend, type Usage } from "../api";
+import { type AdminSpend, getAdminSpend, getUsage, type Me, type Spend, type Usage } from "../api";
 import { NameForm } from "../components/SignInCard";
 
 const nf = new Intl.NumberFormat("en-US");
@@ -160,9 +160,7 @@ function SiteSpending({ site }: { site: AdminSpend }) {
           <span className="muted">of {usdCap.format(site.ceiling_usd)} daily cap</span>
         </div>
         <Meter label="Daily cap used" used={used} />
-        <p className="muted">
-          New chats pause for everyone at the cap. Resets at {resetTime(site.resets_at)}.
-        </p>
+        <p className="muted">Resets at {resetTime(site.resets_at)}.</p>
       </div>
       <SpendCards
         windows={[
@@ -218,19 +216,46 @@ function SiteSpending({ site }: { site: AdminSpend }) {
   );
 }
 
+function Avatar({ me }: { me: Me }) {
+  const [missing, setMissing] = useState(false);
+  if (me.github_login) {
+    return (
+      <img
+        className="avatar"
+        src={`https://github.com/${encodeURIComponent(me.github_login)}.png?size=80`}
+        alt=""
+      />
+    );
+  }
+  if (me.picture && !missing) {
+    return (
+      <img
+        className="avatar"
+        src={me.picture}
+        alt=""
+        referrerPolicy="no-referrer"
+        onError={() => setMissing(true)}
+      />
+    );
+  }
+  return (
+    <span className="avatar avatar-letter" aria-hidden="true">
+      {me.name?.[0].toUpperCase() ?? "?"}
+    </span>
+  );
+}
+
 export function SettingsPage() {
-  const { me, signOut, onDisconnect, refreshMe } = useOutletContext<ShellContext>();
-  const usage = useLoad<Usage>(me ? getUsage : null);
+  const { me, signOut, refreshMe } = useOutletContext<ShellContext>();
+  const usage = useLoad<Usage>(me?.is_admin ? getUsage : null);
   const site = useLoad<AdminSpend>(me?.is_admin ? getAdminSpend : null);
-  const [disconnecting, setDisconnecting] = useState(false);
-  const [disconnectFailed, setDisconnectFailed] = useState(false);
   const [renaming, setRenaming] = useState(false);
 
   if (!me) {
     return (
-      <div className="settings">
+      <div className="settings settings-short">
         <h1>Settings</h1>
-        <p className="muted">Sign in to see your usage and account.</p>
+        <p className="muted">Sign in to see your account.</p>
         <Link className="btn-outlined settings-signin" to="/signin" state={{ from: "/settings" }}>
           Sign in
         </Link>
@@ -238,44 +263,23 @@ export function SettingsPage() {
     );
   }
 
-  const disconnect = async () => {
-    setDisconnecting(true);
-    setDisconnectFailed(false);
-    try {
-      await disconnectChatGPT();
-      onDisconnect();
-    } catch {
-      setDisconnectFailed(true);
-    } finally {
-      setDisconnecting(false);
-    }
-  };
-
   return (
-    <div className="settings">
+    <div className={me.is_admin ? "settings" : "settings settings-short"}>
       <h1>Settings</h1>
 
       <Section id="account-heading" title="Account">
         <div className="settings-row">
           <span className="account-id">
-            {me.github_login ? (
-              <img
-                className="avatar"
-                src={`https://github.com/${encodeURIComponent(me.github_login)}.png?size=80`}
-                alt=""
-              />
-            ) : (
-              <span className="avatar avatar-letter" aria-hidden="true">
-                {me.name?.[0].toUpperCase() ?? "?"}
-              </span>
-            )}
+            <Avatar me={me} />
             <span>
               <strong>{me.name ?? "No name yet"}</strong>
-              {me.github_login && (
+              {me.github_login ? (
                 <span className="muted">
                   {" "}
                   · {me.github_login === me.name ? "GitHub" : `${me.github_login} on GitHub`}
                 </span>
+              ) : (
+                me.email && <span className="muted"> · {me.email}</span>
               )}
             </span>
             {me.is_admin && <span className="badge">Admin</span>}
@@ -299,63 +303,27 @@ export function SettingsPage() {
             }}
           />
         )}
-        {me.chatgpt_connected && (
-          <div className="settings-row">
-            <span>ChatGPT connected</span>
-            <button type="button" className="btn-outlined" onClick={disconnect} disabled={disconnecting}>
-              Disconnect
-            </button>
-          </div>
-        )}
-        {disconnectFailed && (
-          <p className="error" role="alert">
-            Couldn't disconnect ChatGPT. Try again.
-          </p>
-        )}
       </Section>
 
-      {me.is_admin ? (
+      {me.is_admin && (
         <Section
           id="mine-heading"
           title="Your spending"
           hint="Your own chats. Tokens are metered exactly; cost is tokens × each model's list price."
         >
           <Status load={usage} what="your spending">
-            {(u) =>
-              u.limited ? (
-                <p className="muted">Your admin access is still being set up. Sign out and in again.</p>
-              ) : (
-                <>
-                  <SpendCards
-                    windows={[
-                      ["Today", u.today],
-                      ["This month", u.this_month],
-                      ["All time", u.all_time],
-                    ]}
-                  />
-                  <ModelTable label="Your spending by model" rows={u.by_model} />
-                </>
-              )
-            }
-          </Status>
-        </Section>
-      ) : (
-        <Section id="usage-heading" title="Daily limit">
-          <Status load={usage} what="your usage">
-            {(u) =>
-              u.limited ? (
-                <div className="usage-meter">
-                  <div className="usage-row">
-                    <span>Used today</span>
-                    <span className="muted">{Math.round(u.used * 100)}%</span>
-                  </div>
-                  <Meter label="Daily limit used" used={u.used} />
-                  <p className="muted">Resets at {resetTime(u.resets_at)}</p>
-                </div>
-              ) : (
-                <p className="muted">No limit on your account.</p>
-              )
-            }
+            {(u) => (
+              <>
+                <SpendCards
+                  windows={[
+                    ["Today", u.today],
+                    ["This month", u.this_month],
+                    ["All time", u.all_time],
+                  ]}
+                />
+                <ModelTable label="Your spending by model" rows={u.by_model} />
+              </>
+            )}
           </Status>
         </Section>
       )}

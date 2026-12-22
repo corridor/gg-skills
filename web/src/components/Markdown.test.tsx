@@ -72,29 +72,6 @@ vi.mock("mermaid", () => ({
   },
 }));
 
-const files = {
-  files: ["out/chart.png", "notes.md"],
-  url: (p: string) => `/files/${p}`,
-  open: vi.fn(),
-};
-
-test("shows the answer's own images inline, and opens them on click", async () => {
-  render(
-    <Markdown text={"![Sales chart](/workspace/out/chart.png)\n\n![missing](nope.png)"} files={files} />,
-  );
-  const img = screen.getByRole("img", { name: "Sales chart" });
-  expect(img).toHaveAttribute("src", "/files/out/chart.png");
-  await userEvent.click(img);
-  expect(files.open).toHaveBeenCalledWith("out/chart.png");
-  // a file the answer didn't make stays a link
-  expect(screen.getByRole("link", { name: "missing" })).toBeInTheDocument();
-});
-
-test("finds an image by its file name alone", () => {
-  render(<Markdown text="![c](chart.png)" files={files} />);
-  expect(screen.getByRole("img", { name: "c" })).toHaveAttribute("src", "/files/out/chart.png");
-});
-
 test("shows embedded data images but not data documents", () => {
   const png = "data:image/png;base64,iVBORw0KGgo=";
   const { container } = render(<Markdown text={`![dot](${png})\n\n![page](data:text/html,<b>x</b>)`} />);

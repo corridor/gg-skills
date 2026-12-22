@@ -1,10 +1,8 @@
-import { lazy, memo, Suspense, useId, useMemo, useRef, useState } from "react";
-import type { ChatEvent } from "../api";
-import { fileKind } from "./files";
-import type { FileRefs } from "./Markdown";
+import { lazy, memo, Suspense, useMemo, useRef, useState } from "react";
+import type { ChatEvent } from "../rounds";
 import { useReveal } from "./reveal";
 import { ToolStep } from "./ToolStep";
-import { PrismSweep, Typed } from "./Typed";
+import { PrismSweep } from "./Typed";
 import { buildTimeline, type TextItem, type TimelineItem, type ToolItem, touchedFile } from "./timeline";
 
 // The renderer (markdown, KaTeX, highlighting) is most of the bundle, so it loads with the first answer.
@@ -33,12 +31,10 @@ function AnswerText({
   item,
   animate,
   commentary,
-  refs,
 }: {
   item: TextItem;
   animate: boolean;
   commentary: boolean;
-  refs?: FileRefs;
 }) {
   const { shown, ages } = useReveal(item.text, animate);
   const visible = item.text.slice(0, shown);
@@ -49,11 +45,11 @@ function AnswerText({
       <Suspense fallback={<p className="answer-plain">{visible}</p>}>
         {writing ? (
           <>
-            {cut > 0 && <SettledMarkdown text={visible.slice(0, cut)} files={refs} />}
-            <Markdown text={visible.slice(cut)} files={refs} tail={ages} />
+            {cut > 0 && <SettledMarkdown text={visible.slice(0, cut)} />}
+            <Markdown text={visible.slice(cut)} tail={ages} />
           </>
         ) : (
-          <Markdown text={visible} files={refs} />
+          <Markdown text={visible} />
         )}
       </Suspense>
     </div>
@@ -61,37 +57,27 @@ function AnswerText({
 }
 
 type Props = {
-  label: "Answer" | "Answer A" | "Answer B";
   events: ChatEvent[];
+  /** The repo's files, so a step can open the one it touched. */
   files: string[];
-  /** Whether this column lists the answer's files; a chat with follow-ups lists them under its latest turn only. */
-  listFiles?: boolean;
-  tag: string | null;
-  failed: boolean;
   working?: boolean;
-  openFile?: string | null;
+  /** Why the turn went wrong, when it did. */
+  problem?: string | null;
   onOpenFile: (path: string) => void;
-  /** Where the browser loads one of this answer's files, for showing its images. */
-  fileUrl?: (path: string) => string;
 };
 
 // A run of tool steps longer than this shows its latest steps and folds the rest.
 const VISIBLE_STEPS = 4;
 
-type Block =
-  | { type: "text"; item: Extract<TimelineItem, { type: "text" }> }
-  | { type: "note"; item: Extract<TimelineItem, { type: "note" }> }
-  | { type: "tools"; items: ToolItem[] };
+type Block = { type: "text"; item: TextItem } | { type: "tools"; items: ToolItem[] };
 
 function blocks(items: TimelineItem[]): Block[] {
   const out: Block[] = [];
   for (const item of items) {
     const prev = out[out.length - 1];
-    if (item.type === "tool") {
-      if (prev?.type === "tools") prev.items.push(item);
-      else out.push({ type: "tools", items: [item] });
-    } else if (item.type === "note") out.push({ type: "note", item });
-    else out.push({ type: "text", item });
+    if (item.type === "text") out.push({ type: "text", item });
+    else if (prev?.type === "tools") prev.items.push(item);
+    else out.push({ type: "tools", items: [item] });
   }
   return out;
 }
@@ -131,83 +117,8 @@ function ToolGroup({
   );
 }
 
-function FileIcon({ path }: { path: string }) {
-  const kind = fileKind(path);
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {kind === "html" ? (
-        <>
-          <rect x="3" y="4" width="18" height="16" rx="2" />
-          <path d="M3 9h18" />
-        </>
-      ) : kind === "image" || kind === "svg" ? (
-        <>
-          <rect x="3" y="4" width="18" height="16" rx="2" />
-          <circle cx="9" cy="10" r="2" />
-          <path d="m21 16-5-5-9 9" />
-        </>
-      ) : (
-        <>
-          <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" />
-          <path d="M14 3v6h6" />
-        </>
-      )}
-    </svg>
-  );
-}
-
-const isPicture = (path: string) => {
-  const kind = fileKind(path);
-  return kind === "image" || kind === "svg";
-};
-
-/** The answer's pictures its text doesn't already show, as thumbnails: charts it saved but didn't mention. */
-function ImageStrip({
-  paths,
-  url,
-  onOpen,
-}: {
-  paths: string[];
-  url: (p: string) => string;
-  onOpen: (p: string) => void;
-}) {
-  if (paths.length === 0) return null;
-  return (
-    <ul className="image-strip" aria-label="Images">
-      {paths.map((path) => (
-        <li key={path}>
-          <button type="button" aria-label={`Open ${path}`} title={path} onClick={() => onOpen(path)}>
-            <img src={url(path)} alt="" loading="lazy" />
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-export function AnswerColumn({
-  label,
-  events,
-  files,
-  listFiles = true,
-  tag,
-  failed,
-  working = false,
-  openFile,
-  onOpenFile,
-  fileUrl,
-}: Props) {
-  const labelId = useId();
+/** The AI's answer to one message, as it's written: its text and the steps it took. */
+export function AnswerColumn({ events, files, working = false, problem, onOpenFile }: Props) {
   const items = useMemo(() => buildTimeline(events), [events]);
   // What was already there when the answer opened shows at once; what arrives while it is being written is typed.
   const seen = useRef<Set<string> | null>(null);
@@ -219,42 +130,16 @@ export function AnswerColumn({
   items.forEach((item, i) => {
     if (item.type === "tool") lastTool = i;
   });
-  const refs = useMemo<FileRefs | undefined>(
-    () => (fileUrl ? { files, url: fileUrl, open: onOpenFile } : undefined),
-    [files, fileUrl, onOpenFile],
-  );
-  const unshown = useMemo(() => {
-    const text = items.map((i) => (i.type === "text" ? i.text : "")).join("\n");
-    return files.filter((f) => isPicture(f) && !text.includes(f.split("/").pop() ?? f));
-  }, [items, files]);
 
   return (
-    <section className="answer" aria-labelledby={labelId} aria-busy={working}>
-      <div className="answer-head">
-        <h2 id={labelId}>{label}</h2>
-        {tag && <span className="answer-tag">{tag}</span>}
-      </div>
+    <section className="answer" aria-label="Answer" aria-busy={working}>
       {blocks(items).map((b) =>
-        b.type === "note" ? (
-          <div key={b.item.key} className="answer-note">
-            {b.item.title && (
-              <strong>
-                <Typed text={b.item.title} animate={fresh(b.item.key)} />
-              </strong>
-            )}
-            {b.item.text && (
-              <p>
-                <Typed text={b.item.text} animate={fresh(b.item.key)} />
-              </p>
-            )}
-          </div>
-        ) : b.type === "text" ? (
+        b.type === "text" ? (
           <AnswerText
             key={b.item.key}
             item={b.item}
             animate={fresh(b.item.key)}
             commentary={items.indexOf(b.item) < lastTool}
-            refs={refs}
           />
         ) : (
           <ToolGroup
@@ -272,28 +157,7 @@ export function AnswerColumn({
           <PrismSweep text="Thinking" />
         </p>
       )}
-      {failed && <p className="muted">This answer didn't finish.</p>}
-      {listFiles && fileUrl && !working && <ImageStrip paths={unshown} url={fileUrl} onOpen={onOpenFile} />}
-      {listFiles && files.length > 0 && (
-        <div className="file-list">
-          <span className="tool-label">{`${files.length} file${files.length === 1 ? "" : "s"}`}</span>
-          <ul className="file-items">
-            {files.map((path) => (
-              <li key={path}>
-                <button
-                  type="button"
-                  className={openFile === path ? "file-chip active" : "file-chip"}
-                  aria-pressed={openFile === path}
-                  onClick={() => onOpenFile(path)}
-                >
-                  <FileIcon path={path} />
-                  <span>{path}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {problem && <p className="answer-problem">{problem}</p>}
     </section>
   );
 }

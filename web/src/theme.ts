@@ -23,6 +23,9 @@ export function currentTheme(): Theme {
 /** Sets the theme at load. */
 export const startTheme = () => apply(stored() ?? "light");
 
+/** Shows a theme without remembering it, for a page with a pick of its own; `startTheme` puts the visitor's back. */
+export const showTheme = apply;
+
 /** The visitor's pick, kept for next time. */
 export function chooseTheme(theme: Theme) {
   try {

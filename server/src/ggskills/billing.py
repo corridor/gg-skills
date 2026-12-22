@@ -1,4 +1,5 @@
-"""What chats cost: model prices, spend over a window, and each visitor's daily budget."""
+"""What chats cost while they ran on our API keys, for the admins' Settings page. Nothing on the site spends any more:
+a round's AI runs on the visitor's own subscription."""
 
 import logging
 import uuid
@@ -155,36 +156,12 @@ def total(by_model: dict[str, Spend]) -> Spend:
     return sum_
 
 
-async def spend_today_usd(
-    session: AsyncSession, settings: Settings | None = None, *, user_id: uuid.UUID | None = None
-) -> float:
-    return total(await spend_by_model(session, settings, since=midnight_utc(), user_id=user_id)).cost_usd
-
-
-def unlimited(user: User) -> bool:
-    """Admins (Corridor staff) have no per-visitor limits."""
-    return user.is_admin
-
-
-async def over_budget(session: AsyncSession, settings: Settings, user: User) -> bool:
-    """Whether a visitor has used up today's budget; admins never have."""
-    if unlimited(user):
-        return False
-    return await spend_today_usd(session, settings, user_id=user.id) >= settings.user_daily_budget_usd
-
-
-async def usage_fraction(session: AsyncSession, settings: Settings, user: User) -> float:
-    """Today's share of the visitor's budget, 0 to 1."""
-    spent = await spend_today_usd(session, settings, user_id=user.id)
-    return min(1.0, spent / settings.user_daily_budget_usd) if settings.user_daily_budget_usd > 0 else 1.0
-
-
 def resets_at(now: datetime | None = None) -> datetime:
     return midnight_utc(now) + timedelta(days=1)
 
 
 async def finder_spend(session: AsyncSession, settings: Settings | None, *, since: datetime | None = None) -> Spend:
-    """What the skill finder's model calls cost Corridor since `since`."""
+    """What the skill finder's model calls cost Corridor since `since`, while there was one."""
     query = select(
         FinderCall.model,
         func.coalesce(func.sum(FinderCall.input_tokens), 0),

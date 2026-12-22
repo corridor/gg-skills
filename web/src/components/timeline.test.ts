@@ -1,9 +1,8 @@
-import type { ChatEvent } from "../api";
-import { buildTimeline, touchedFile } from "./timeline";
+import type { ChatEvent } from "../rounds";
+import { buildTimeline, toolVerb, touchedFile } from "./timeline";
 
 const ev = (id: number, kind: string, payload: Record<string, unknown> = {}): ChatEvent => ({
   id,
-  side: "a",
   turn: 1,
   kind,
   payload,
@@ -23,7 +22,7 @@ test("joins streamed text and lets the whole message replace it", () => {
   ]);
 });
 
-test("pairs results with calls by id, or in order for older chats", () => {
+test("pairs results with calls by id, or in order without one", () => {
   const items = buildTimeline([
     ev(1, "tool_call", { tool: "Bash", summary: "a", call_id: "x" }),
     ev(2, "tool_call", { tool: "Bash", summary: "b", call_id: "y" }),
@@ -38,6 +37,21 @@ test("pairs results with calls by id, or in order for older chats", () => {
   ]);
 });
 
+test("a step says what it looked for rather than its tool's name twice", () => {
+  const items = buildTimeline([
+    ev(1, "tool_call", { tool: "Grep", summary: "Grep", input: { pattern: "flags" } }),
+    ev(2, "tool_call", { tool: "Skill", summary: "Skill", input: {} }),
+    ev(3, "tool_call", { tool: "Bash", summary: "pytest -q", input: { command: "pytest -q" } }),
+    ev(4, "tool_call", { tool: "command_execution", summary: "/bin/zsh -lc 'ls tests'", input: {} }),
+  ]);
+  expect(items.map((i) => i.type === "tool" && [toolVerb(i.tool), i.summary])).toEqual([
+    ["Searched", "flags"],
+    ["Opened the skill", ""],
+    ["Ran", "pytest -q"],
+    ["Ran", "ls tests"],
+  ]);
+});
+
 test("an ended turn stops streaming", () => {
   const items = buildTimeline([ev(1, "text_delta", { text: "cut" }), ev(2, "error", { message: "x" })]);
   expect(items[0]).toMatchObject({ streaming: false });
@@ -49,20 +63,4 @@ test("finds the file a step touched", () => {
   ]);
   expect(item.type === "tool" && touchedFile(item, ["a/b.md"])).toBe("a/b.md");
   expect(item.type === "tool" && touchedFile(item, ["other.md"])).toBeNull();
-});
-
-test("turns plan updates into notes and drops their results", () => {
-  const items = buildTimeline([
-    ev(1, "tool_call", {
-      tool: "update_topic",
-      call_id: "u",
-      input: { title: "Exploring", summary: "Looking around" },
-    }),
-    ev(2, "tool_result", { is_error: false, call_id: "u", output: "ok" }),
-    ev(3, "tool_call", { tool: "run_shell_command", summary: "ls", call_id: "s" }),
-    ev(4, "tool_result", { is_error: false, call_id: "s", output: "a" }),
-  ]);
-  expect(items.map((i) => i.type)).toEqual(["note", "tool"]);
-  expect(items[0]).toMatchObject({ title: "Exploring", text: "Looking around" });
-  expect(items[1]).toMatchObject({ status: "ok", output: "a" });
 });

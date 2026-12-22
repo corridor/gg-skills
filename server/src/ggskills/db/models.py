@@ -52,9 +52,11 @@ class User(Base):
     login: Mapped[str | None] = mapped_column(String)
     github_created_at: Mapped[datetime | None]
     google_id: Mapped[str | None] = mapped_column(String, unique=True)
-    # the verified address they sign in with, by code or with Google, in lower case; never shown to anyone
+    # the verified address they sign in with, by code or with Google, in lower case; shown only to them
     sign_in_email: Mapped[str | None] = mapped_column(String, unique=True)
-    # what they chose to be called; None shows the GitHub login
+    # their picture at Google, shown only to them
+    picture: Mapped[str | None] = mapped_column(String)
+    # what they chose to be called, or their first name at Google; None shows the GitHub login
     name: Mapped[str | None] = mapped_column(String)
     # the verified admin-domain email that makes this user an admin; None for everyone else
     email: Mapped[str | None] = mapped_column(String)
@@ -147,6 +149,11 @@ class SkillFile(Base):
 
 
 class Chat(Base):
+    """A conversation with an agent. Every new one is a repo round's AI (mode `round`, billing `local`). The other
+    modes, the votes and the tables that go with them (chat_files, chat_closures, chatgpt_connections,
+    moderation_attempts, gateway_tokens, skill_embeddings, finder_calls) are from the chats the site had before. They
+    are kept for their rows: nothing writes to them, and only the admins' spending page reads them."""
+
     __tablename__ = "chats"
     __table_args__ = (
         CheckConstraint(_in("skill_side", ("a", "b")), name="chats_skill_side_check"),
@@ -161,12 +168,13 @@ class Chat(Base):
             "result_source IS NULL OR " + _in("result_source", ("vote", "auto")), name="chats_result_source_check"
         ),
         CheckConstraint(_in("billing", ("corridor", "chatgpt", "local")), name="chats_billing_check"),
-        CheckConstraint(_in("mode", ("test", "use")), name="chats_mode_check"),
+        CheckConstraint(_in("mode", ("test", "use", "round")), name="chats_mode_check"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
-    skill_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("skill_versions.id"))
+    # None only for a repo round's agent working without a skill
+    skill_version_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("skill_versions.id"))
     harness: Mapped[str] = mapped_column(String)
     model: Mapped[str] = mapped_column(String)
     model_id: Mapped[str] = mapped_column(String)
@@ -194,8 +202,13 @@ class Chat(Base):
     billing: Mapped[str] = mapped_column(String, default="corridor", server_default="corridor")
     # a local chat's current turn as handed to the visitor's browser: {"turn", "run_id", "done": {side: {...}}}
     local_run: Mapped[dict[str, Any] | None]
-    # test: a blind test, the skill on one of two sides and a vote; use: one side with the skill, no vote
+    # test: a blind test, the skill on one of two sides and a vote; use: one side with the skill, no vote;
+    # round: the agent in a repo round, one side working on the round's files, with a skill or without
     mode: Mapped[str] = mapped_column(String, default="test", server_default="test")
+    # the repo round whose files a `round` chat works on; its files are copied in before each turn and back after
+    round_attempt_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("round_attempts.id", ondelete="SET NULL"), index=True
+    )
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -429,3 +442,95 @@ class GameEvent(Base):
     # the answer guessed or voted for, numbered as in GamePlay
     answer: Mapped[int | None] = mapped_column(Integer)
     at: Mapped[datetime]
+
+
+class RoundProblem(Base):
+    """A repo round: a small codebase and the parts to work through in it, each graded by hidden tests. Loaded with
+    `ggskills rounds add`, never from the public repo. A row is never edited: a new version of a problem is a new row,
+    and the old one is retired, so every run keeps the exact tests that judged it."""
+
+    __tablename__ = "round_problems"
+    __table_args__ = (
+        Index("round_problems_slug_key", "slug", unique=True, postgresql_where=text("retired_at IS NULL")),
+        CheckConstraint(_in("difficulty", ("easy", "medium", "hard")), name="round_problems_difficulty_check"),
+        CheckConstraint(_in("language", ("python", "typescript")), name="round_problems_language_check"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    slug: Mapped[str] = mapped_column(String)
+    number: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str] = mapped_column(String)
+    difficulty: Mapped[str] = mapped_column(String)
+    language: Mapped[str] = mapped_column(String)
+    tags: Mapped[list[str]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    # one sentence for the list
+    summary: Mapped[str] = mapped_column(Text)
+    # Markdown: what the codebase is
+    statement: Mapped[str] = mapped_column(Text)
+    # the interview it is practice for, {"company", "round", "minutes", "reports", "url"}: `reports` is how many
+    # candidates say they were asked this very question, and `url` where; both missing when it only follows the format
+    interview: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    # the open-source project the code is from, {"name", "url", "about", "license", "stars", "fix"}: `fix` is where the
+    # project fixed it, sent only once the round is solved. None for code written for the round
+    source: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    # the parts in order, each {"title", "body", "skills", "question", "answer"}: the text in Markdown, the skills that
+    # suit it by name, and what an interviewer asks once it passes
+    stages: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    # each part's hidden tests, {path: text}, in the same order as `stages`; never sent to a browser or an agent
+    stage_tests: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    # the starting repository, {path: text}
+    files: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _created_at()
+    retired_at: Mapped[datetime | None]
+
+
+class RoundAttempt(Base):
+    """One visitor's working copy of a round: the files as they last saved them, and how far they've got."""
+
+    __tablename__ = "round_attempts"
+    __table_args__ = (UniqueConstraint("user_id", "slug"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    slug: Mapped[str] = mapped_column(String)
+    files: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    # the parts open to them: a submission that passes all of them opens the next
+    unlocked: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    # when the clock started; starting over restarts it
+    started_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    # when a submission first passed the last part
+    solved_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = _created_at()
+
+
+class RoundRun(Base):
+    """A run of a round's tests: `run` is the visible tests, `submit` adds the hidden tests of the open parts. The
+    worker grades queued ones in a fresh sandbox. Rows are kept for good, with the files they graded."""
+
+    __tablename__ = "round_runs"
+    __table_args__ = (
+        CheckConstraint(_in("kind", ("run", "submit")), name="round_runs_kind_check"),
+        CheckConstraint(_in("status", ("queued", "running", "done", "error")), name="round_runs_status_check"),
+        Index("ix_round_runs_status_created_at", "status", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    attempt_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("round_attempts.id", ondelete="CASCADE"), index=True)
+    problem_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("round_problems.id"), index=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String)
+    status: Mapped[str] = mapped_column(String, default="queued", server_default="queued")
+    files: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    # how many parts' hidden tests it ran (0 for `run`)
+    stages_graded: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    # {"tests": [...], "stages": [...], "passed", "duration_ms", "error"}
+    results: Mapped[dict[str, Any] | None]
+    output: Mapped[str | None] = mapped_column(Text)
+    # a submission that passed every test it ran
+    passed: Mapped[bool | None]
+    # the agents and skills that had worked on the attempt by then: {"agents": [{"harness", "model", "skill"}]}
+    assist: Mapped[dict[str, Any]] = mapped_column(default=dict, server_default=text("'{}'::jsonb"))
+    created_at: Mapped[datetime] = _created_at()
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]

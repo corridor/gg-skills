@@ -11,13 +11,9 @@ from ggskills.db.models import User
 from tests.api.helpers import (
     PUBLIC_URL,
     FakeGitHub,
-    FakeModerator,
-    MemoryFileStore,
     api_settings,
-    chat_body,
-    make_skill,
+    shared_sessionmaker,
 )
-from tests.gateway.helpers import shared_sessionmaker
 
 
 @pytest.mark.docker
@@ -39,19 +35,19 @@ async def test_dev_login_then_me(make_api, db_session):
         assert (await c.get("/api/me")).json() == {
             "name": "alice",
             "github_login": "alice",
+            "email": None,
+            "picture": None,
             "is_admin": False,
             "consented": False,
-            "chatgpt_connected": False,
-            "chatgpt_welcome_pending": False,
         }
         assert (await c.post("/api/me/consent")).status_code == 204
         assert (await c.get("/api/me")).json() == {
             "name": "alice",
             "github_login": "alice",
+            "email": None,
+            "picture": None,
             "is_admin": False,
             "consented": True,
-            "chatgpt_connected": False,
-            "chatgpt_welcome_pending": False,
         }
         assert (await c.post("/auth/logout")).status_code == 204
         assert (await c.get("/api/me")).status_code == 401
@@ -59,10 +55,10 @@ async def test_dev_login_then_me(make_api, db_session):
         assert (await c.post("/auth/dev-login", json={"login": "alice"})).json() == {
             "name": "alice",
             "github_login": "alice",
+            "email": None,
+            "picture": None,
             "is_admin": False,
             "consented": True,
-            "chatgpt_connected": False,
-            "chatgpt_welcome_pending": False,
         }
     users = (await db_session.scalars(select(User).where(User.login == "alice"))).all()
     assert len(users) == 1
@@ -76,21 +72,6 @@ async def test_dev_login_only_when_enabled(make_api):
         assert (await c.post("/auth/dev-login", json={"login": "alice"})).status_code == 404
     async with make_api().client() as c:
         assert (await c.post("/auth/dev-login", json={"login": "not a login!"})).status_code == 400
-
-
-@pytest.mark.docker
-async def test_consent_required_before_chat(make_api, db_session):
-    skill, _ = await make_skill(db_session)
-    api = make_api()
-    async with api.signed_in("bob", consent=False) as c:
-        r = await c.post("/api/chats", json=chat_body(skill.id))
-        assert r.status_code == 403
-        assert r.json() == {"error": "consent_required"}
-        assert api.moderator.seen == []
-        assert (await c.post("/api/me/consent")).status_code == 204
-        assert (await c.post("/api/chats", json=chat_body(skill.id))).status_code == 201
-    async with api.client() as anon:
-        assert (await anon.post("/api/chats", json=chat_body(skill.id))).status_code == 401
 
 
 @pytest.mark.docker
@@ -117,10 +98,10 @@ async def test_github_login_and_callback(make_api, db_session):
         assert (await c.get("/api/me")).json() == {
             "name": "octocat",
             "github_login": "octocat",
+            "email": None,
+            "picture": None,
             "is_admin": False,
             "consented": False,
-            "chatgpt_connected": False,
-            "chatgpt_welcome_pending": False,
         }
 
     # a renamed account updates the same row
@@ -140,8 +121,6 @@ async def test_create_app_requires_long_secret(db_session):
         create_app(
             api_settings(secret_key="too-short"),
             shared_sessionmaker(db_session),
-            FakeModerator(),
-            MemoryFileStore(),
             FakeGitHub(),
         )
 
@@ -194,4 +173,4 @@ async def test_github_login_signs_in_the_local_tester_without_a_github_app(make_
         me = await c.get("/api/me")
         assert me.status_code == 200
         assert me.json()["github_login"] == "local-tester"
-        assert me.json()["is_admin"] is True  # the developer: no daily limits
+        assert me.json()["is_admin"] is True

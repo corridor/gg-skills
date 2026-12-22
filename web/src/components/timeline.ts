@@ -1,4 +1,4 @@
-import type { ChatEvent } from "../api";
+import type { ChatEvent } from "../rounds";
 
 export type TextItem = { type: "text"; key: string; text: string; streaming: boolean };
 export type ToolStatus = "running" | "ok" | "error";
@@ -11,11 +11,7 @@ export type ToolItem = {
   output: string | null;
   status: ToolStatus;
 };
-/** The agent's own note on what it is doing (Gemini's update_topic), shown as prose rather than a tool step. */
-export type NoteItem = { type: "note"; key: string; title: string; text: string };
-export type TimelineItem = TextItem | ToolItem | NoteItem;
-
-const NOTE_TOOLS = new Set(["update_topic"]);
+export type TimelineItem = TextItem | ToolItem;
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
@@ -26,15 +22,26 @@ function strings(v: unknown): Record<string, string> {
   );
 }
 
+/** What a step worked on. The tool's own name says nothing next to its verb, so then it's what was looked for. */
+/** A path as the repo has it, without the folder the AI worked in. */
+const inRepo = (path: string) => path.replace(/^\/workspace\//, "").replace(/^\.\//, "");
+/** A command without the shell Codex runs it in. */
+const bareCommand = (line: string) => line.replace(/^\/bin\/(?:ba|z)?sh -lc (["'])([\s\S]*)\1$/, "$2");
+const summaryOf = (tool: string, summary: string, input: Record<string, string>) =>
+  inRepo(
+    summary && summary !== tool
+      ? bareCommand(summary)
+      : (input.pattern ?? input.query ?? input.path ?? input.url ?? ""),
+  );
+
 /**
- * One side's events, in order, as what the answer shows: text blocks (streamed text grows in place until its
- * whole message arrives) and tool steps (a call, then its result). Results pair with calls by call_id; older
- * chats have none, so a result then closes the earliest call still running.
+ * A turn's events, in order, as what the answer shows: text blocks (streamed text grows in place until its
+ * whole message arrives) and tool steps (a call, then its result). Results pair with calls by call_id; without
+ * one, a result closes the earliest call still running.
  */
 export function buildTimeline(events: ChatEvent[]): TimelineItem[] {
   const items: TimelineItem[] = [];
   const byCall = new Map<string, ToolItem>();
-  const noteCalls = new Set<string>();
   const last = () => items[items.length - 1];
   for (const e of events) {
     switch (e.kind) {
@@ -55,24 +62,11 @@ export function buildTimeline(events: ChatEvent[]): TimelineItem[] {
       }
       case "tool_call": {
         const tool = str(e.payload.tool);
-        if (NOTE_TOOLS.has(tool)) {
-          const input = strings(e.payload.input);
-          const id = str(e.payload.call_id);
-          if (id) noteCalls.add(id);
-          if (input.title || input.summary)
-            items.push({
-              type: "note",
-              key: `n${e.id}`,
-              title: input.title ?? "",
-              text: input.summary ?? "",
-            });
-          break;
-        }
         const item: ToolItem = {
           type: "tool",
           key: `c${e.id}`,
           tool,
-          summary: str(e.payload.summary) || tool,
+          summary: summaryOf(tool, str(e.payload.summary), strings(e.payload.input)),
           input: strings(e.payload.input),
           output: null,
           status: "running",
@@ -84,7 +78,6 @@ export function buildTimeline(events: ChatEvent[]): TimelineItem[] {
       }
       case "tool_result": {
         const id = str(e.payload.call_id);
-        if (id && noteCalls.has(id)) break;
         const item =
           (id && byCall.get(id)) ||
           items.find((i): i is ToolItem => i.type === "tool" && i.status === "running");
@@ -105,27 +98,27 @@ export function buildTimeline(events: ChatEvent[]): TimelineItem[] {
   return items;
 }
 
-/** Verb for a tool step, across Claude Code, Codex and Gemini CLI tool names. */
+/** Verb for a tool step, across the names Claude Code and Codex use. */
 export function toolVerb(tool: string): string {
   const t = tool.toLowerCase();
-  if (["bash", "command_execution", "run_shell_command", "shell"].includes(t)) return "Ran";
-  if (["write", "write_file", "create_file"].includes(t)) return "Wrote";
-  if (["edit", "multiedit", "replace", "file_change", "apply_patch", "notebookedit"].includes(t))
-    return "Edited";
-  if (["read", "read_file", "read_many_files", "view"].includes(t)) return "Read";
-  if (["glob", "grep", "list_directory", "ls", "search_file_content", "web_search", "websearch"].includes(t))
-    return "Searched";
-  if (["webfetch", "web_fetch"].includes(t)) return "Fetched";
-  if (["todowrite", "write_todos"].includes(t)) return "Planned";
+  if (["bash", "command_execution"].includes(t)) return "Ran";
+  if (t === "write") return "Wrote";
+  if (["edit", "multiedit", "file_change", "notebookedit"].includes(t)) return "Edited";
+  if (t === "read") return "Read";
+  if (t === "ls") return "Listed";
+  if (["glob", "grep", "web_search", "websearch"].includes(t)) return "Searched";
+  if (t === "skill") return "Opened the skill";
+  if (t === "webfetch") return "Fetched";
+  if (t === "todowrite") return "Planned";
   return tool || "Tool";
 }
 
-/** The workspace-relative file a tool step touched, if it is one the answer made. */
+/** The file in the repo a tool step touched, if it is still there. */
 export function touchedFile(item: ToolItem, files: string[]): string | null {
-  const candidates = [item.input.file_path, item.input.path, item.input.absolute_path, item.summary];
+  const candidates = [item.input.file_path, item.input.path, item.summary];
   for (const c of candidates) {
     if (!c) continue;
-    const rel = c.replace(/^\/workspace\//, "").replace(/^\.\//, "");
+    const rel = inRepo(c);
     if (files.includes(rel)) return rel;
   }
   return null;

@@ -46,39 +46,16 @@ services:
       GGSKILLS_DATABASE_URL: postgresql+asyncpg://ggskills:ggskills@db:5432/ggskills
       GGSKILLS_DEV_LOGIN: ${GGSKILLS_DEV_LOGIN:-true}
       GGSKILLS_DEV: ${GGSKILLS_DEV:-false}
-      GGSKILLS_FILES_DIR: /data/files
-      GGSKILLS_EMBEDDING_CACHE_DIR: /data/models
-    volumes:
-      - files:/data/files
-      - models:/data/models
 
   worker:
     <<: *server
     command: ["ggskills", "worker"]
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      gateway:
-        condition: service_healthy
     environment:
       GGSKILLS_DATABASE_URL: postgresql+asyncpg://ggskills:ggskills@db:5432/ggskills
-      GGSKILLS_FILES_DIR: /data/files
+      # created by `ggskills sandbox setup`
       GGSKILLS_SANDBOX_NETWORK: ggskills_sandbox
     volumes:
-      - files:/data/files
       - /var/run/docker.sock:/var/run/docker.sock
-
-  gateway:
-    <<: *server
-    command: ["ggskills", "gateway"]
-    healthcheck:
-      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8081/healthz', timeout=2).close()"]
-      interval: 2s
-      timeout: 3s
-      retries: 15
-    networks:
-      - default
-      - sandbox
 
   web:
     build: ./web
@@ -91,13 +68,5 @@ services:
       api:
         condition: service_healthy
 
-networks:
-  sandbox:
-    # Created by `ggskills sandbox setup` (internal, no host gateway IP).
-    external: true
-    name: ggskills_sandbox
-
 volumes:
   pgdata:
-  files:
-  models:

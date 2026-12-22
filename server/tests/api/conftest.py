@@ -1,11 +1,9 @@
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 
 import pytest
-import pytest_asyncio
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.api.helpers import Api, Committed
-from tests.gateway.helpers import shared_sessionmaker
+from tests.api.helpers import Api, shared_sessionmaker
 
 
 @pytest.fixture
@@ -16,12 +14,3 @@ def make_api(db_session: AsyncSession) -> Callable[..., Api]:
         return Api(shared_sessionmaker(db_session), **kwargs)
 
     return _make
-
-
-@pytest_asyncio.fixture
-async def committed(engine: AsyncEngine, database_url: str) -> AsyncIterator[Committed]:
-    tracker = Committed(async_sessionmaker(engine, expire_on_commit=False), database_url)
-    try:
-        yield tracker
-    finally:
-        await tracker.cleanup()
