@@ -35,8 +35,6 @@ class Settings(BaseSettings):
     admin_email_domain: str = "corridorplatforms.com"
     # GitHub logins that are admins whatever their email, for a GitHub app that can't read emails; a JSON list
     admin_github_logins: list[str] = []
-    # Codex models a visitor can run on their own computer with gg-login, on their own ChatGPT plan
-    local_codex_models: list[str] = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]
     # an AI turn that sends nothing for this long (the tab closed, gg-login stopped) is taken as interrupted
     local_idle_s: int = 120
     # the longest an AI turn may run

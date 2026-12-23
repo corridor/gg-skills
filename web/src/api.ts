@@ -11,7 +11,7 @@ export type Me = {
   consented: boolean;
 };
 
-export type Harness = { id: string; label: string; models: string[] };
+export type Harness = { id: string; label: string };
 /** `harnesses`: what gg-login can run on the visitor's own computer, on their own subscription. */
 export type Options = { harnesses: Harness[] };
 

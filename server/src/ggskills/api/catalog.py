@@ -25,7 +25,7 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness]) -> APIR
     @r.get("/api/options")
     async def options() -> dict[str, Any]:
         """What gg-login can run on the visitor's computer, on their own subscription."""
-        return {"harnesses": [{"id": h.id, "label": h.label, "models": list(h.models)} for h in harnesses.values()]}
+        return {"harnesses": [{"id": h.id, "label": h.label} for h in harnesses.values()]}
 
     def playable():
         return (

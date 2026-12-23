@@ -2,7 +2,7 @@ import uuid
 
 import pytest
 
-from tests.api.helpers import api_settings, make_skill
+from tests.api.helpers import make_skill
 
 pytestmark = pytest.mark.docker
 
@@ -13,12 +13,12 @@ class AnyHttpsGitHub:
 
 
 async def test_options_list_what_gg_login_runs(make_api):
-    async with make_api(settings=api_settings(local_codex_models=["gpt-6.2-sol"])).client() as c:
+    async with make_api().client() as c:
         body = (await c.get("/api/options")).json()
     assert body == {
         "harnesses": [
-            {"id": "claude-code", "label": "Claude Code", "models": ["Sonnet 5.5", "Opus 5.5", "Haiku 5.5"]},
-            {"id": "codex", "label": "Codex", "models": ["gpt-6.2-sol"]},
+            {"id": "claude-code", "label": "Claude Code"},
+            {"id": "codex", "label": "Codex"},
         ]
     }
 

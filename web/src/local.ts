@@ -13,12 +13,9 @@ import { chatPath } from "./rounds";
 
 export const GG_LOGIN_PORT = 5180;
 const gg = createClient({ url: `http://127.0.0.1:${GG_LOGIN_PORT}` });
-/** gg-login's program, in the version this page's client is from. It comes from its own repository because the live
- * site is behind a browser check that turns curl away. */
-const PROGRAM = `https://raw.githubusercontent.com/corridor/gg-login/v${version}/bin/gg-login.mjs`;
-/** How to start gg-login for this site, already allowed to answer it. */
+/** How to start gg-login for this site, already allowed to answer it, in the version this page's client is from. */
 export const ggLoginCommand = (origin = window.location.origin) =>
-  `curl -fsSL ${PROGRAM} | node --input-type=module - --allow ${origin}`;
+  `npx -y gg-login@${version} --allow ${origin}`;
 
 /** gg-login's CLI ids, by GG Skills harness id. */
 export const LOCAL_CLI: Record<string, Cli> = { "claude-code": "claude", codex: "codex" };

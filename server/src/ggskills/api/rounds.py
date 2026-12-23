@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -48,10 +48,17 @@ class RunBody(BaseModel):
     files: dict[str, str] | None = None
 
 
+class ModelBody(BaseModel):
+    """A model as the visitor's own CLI lists it: what it takes as --model, and its name for people."""
+
+    id: str = Field(pattern=r"^[A-Za-z0-9][\w.:@-]{0,127}$")
+    label: str = Field(min_length=1, max_length=100)
+
+
 class AgentBody(BaseModel):
     text: str
     harness: str
-    model: str
+    model: ModelBody
     skill_id: uuid.UUID | None = None
     files: dict[str, str] | None = None
 
@@ -477,9 +484,6 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness]) -> APIR
         harness = harnesses.get(body.harness)
         if harness is None:
             return error_response(400, "unknown_harness")
-        model_id = harness.models.get(body.model)
-        if model_id is None:
-            return error_response(400, "unknown_model")
         async with sessionmaker() as session:
             user = await signed_in(request, session)
             if isinstance(user, Response):
@@ -516,7 +520,7 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness]) -> APIR
                 latest is not None
                 and latest.status == "ready"
                 and latest.harness == harness.id
-                and latest.model == body.model
+                and (latest.model_id, latest.model) == (body.model.id, body.model.label)
                 and latest.skill_version_id == version_id
             )
             if reusable and latest is not None:
@@ -529,8 +533,8 @@ def router(sessionmaker: Sessionmaker, harnesses: Mapping[str, Harness]) -> APIR
                 user_id=user.id,
                 skill_version_id=version_id,
                 harness=harness.id,
-                model=body.model,
-                model_id=model_id,
+                model=body.model.label,
+                model_id=body.model.id,
                 task=text,
                 billing="local",
                 mode="round",

@@ -5,11 +5,6 @@ class ClaudeCode:
     id = "claude-code"
     label = "Claude Code"
     cli = "claude"
-    models = {
-        "Sonnet 5.5": "claude-sonnet-5-5",
-        "Opus 5.5": "claude-opus-5-5",
-        "Haiku 5.5": "claude-haiku-5-5",
-    }
 
     def first_prompt(self, task: str, skill_name: str | None) -> str:
         return f"/{skill_name} {task}" if skill_name else task

@@ -39,7 +39,8 @@ def spec(slug: str = "ledger-refunds", **overrides) -> ProblemSpec:
 
 
 def agent_body(**overrides):
-    return {"text": "Find the bug", "harness": "claude-code", "model": "Sonnet 5.5", **overrides}
+    model = {"id": "sonnet", "label": "Sonnet 5.6"}
+    return {"text": "Find the bug", "harness": "claude-code", "model": model, **overrides}
 
 
 async def test_the_list_and_a_round_show_open_parts_only_and_never_hidden_tests(make_api, db_session):
@@ -176,7 +177,7 @@ async def test_the_agent_runs_on_the_visitors_computer_and_leaves_its_files(make
         assert saving.status_code == 409
 
         run_id, run = await claim(c, chat_id)
-        assert (run["cli"], run["model"], run["skill"]) == ("claude", "claude-sonnet-5-5", None)
+        assert (run["cli"], run["model"], run["skill"]) == ("claude", "sonnet", None)
         assert decoded(run["files"]) == {"a.py": "1", "b.py": "2"}
         assert "Part 1: Fix it" in run["prompt"] and "SECRET" not in run["prompt"]
         assert run["prompt"].endswith("Find the bug")
@@ -350,6 +351,9 @@ async def test_the_agent_needs_consent_and_a_known_agent(make_api, db_session):
     async with api.signed_in("bob") as c:
         r = await c.post("/api/rounds/ledger-refunds/agent", json=agent_body(harness="nope"))
         assert r.status_code == 400 and r.json()["error"] == "unknown_harness"
+        # any model the visitor's CLI lists, as long as it can only be a model's name
+        r = await c.post("/api/rounds/ledger-refunds/agent", json=agent_body(model={"id": "--help", "label": "x"}))
+        assert r.status_code == 400
 
 
 async def test_starting_over_restores_the_files_and_the_first_part(make_api, db_session):

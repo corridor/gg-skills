@@ -165,8 +165,8 @@ function serve(s: Server, result: (s: Server) => Run) {
       if (url === "/api/options")
         return json({
           harnesses: [
-            { id: "claude-code", label: "Claude Code", models: ["Sonnet 5.5"] },
-            { id: "codex", label: "Codex", models: ["gpt-6.2-sol"] },
+            { id: "claude-code", label: "Claude Code" },
+            { id: "codex", label: "Codex" },
           ],
         });
       if (url === "http://127.0.0.1:5180/health") {
@@ -225,7 +225,15 @@ function renderPage(me: Me | null) {
 }
 
 const ada = { name: "Ada", consented: true } as Me;
-const both = { allowed: true, clis: { claude: { found: true }, codex: { found: true } } };
+const claude = {
+  found: true,
+  models: [
+    { id: "opus", label: "Opus 5.6" },
+    { id: "sonnet", label: "Sonnet 5.6" },
+  ],
+};
+const codex = { found: true, models: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol" }] };
+const both = { allowed: true, clis: { claude, codex } };
 const fresh = (): Server => ({
   unlocked: 1,
   solvedAt: null,
@@ -397,9 +405,15 @@ it("sends the AI the files and the skill, streams its reply, and shows what it c
   renderPage(ada);
   await screen.findByLabelText("Editing README.md");
   await userEvent.click(screen.getByRole("tab", { name: "AI" }));
-  await waitFor(() =>
-    expect(screen.getByRole("combobox", { name: "Model" })).toHaveValue("claude-code|Sonnet 5.5"),
-  );
+  // the models are the ones this computer's CLIs list, starting on the first one's default
+  const model = await screen.findByRole("combobox", { name: "Model" });
+  expect(model).toHaveValue("claude-code|opus");
+  expect(
+    within(model)
+      .getAllByRole("option")
+      .map((o) => o.textContent),
+  ).toEqual(["Opus 5.6", "Sonnet 5.6", "GPT-6.2-Sol"]);
+  await userEvent.selectOptions(model, "Sonnet 5.6");
   expect(await screen.findByRole("button", { name: "Walk me through this codebase" })).toBeInTheDocument();
   // the skill picked for this part comes with its source
   expect(screen.getByRole("link", { name: /source/i })).toHaveAttribute("href", SKILL.source_url);
@@ -409,7 +423,7 @@ it("sends the AI the files and the skill, streams its reply, and shows what it c
   expect(s.calls.find((x) => x.url === "/api/rounds/ledger/agent")?.body).toEqual({
     text: "Fix the refund bug",
     harness: "claude-code",
-    model: "Sonnet 5.5",
+    model: { id: "sonnet", label: "Sonnet 5.6" },
     skill_id: "s1",
     files: FILES,
   });
@@ -425,7 +439,7 @@ it("sends the AI the files and the skill, streams its reply, and shows what it c
 
   expect(await screen.findByText("Changed 1 file")).toBeInTheDocument();
   expect(screen.getByText("Fixed the key.")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /^Run/ })).toBeEnabled();
+  await waitFor(() => expect(screen.getByRole("button", { name: /^Run/ })).toBeEnabled());
 
   await userEvent.click(screen.getByRole("button", { name: /^ledger\/core\.py/ }));
   expect(await screen.findByText("What the AI changed in ledger / core.py")).toBeInTheDocument();
@@ -441,34 +455,66 @@ it("shows how to connect until gg-login has the visitor's CLI, and only then sen
   await openAI();
   const connect = within(await screen.findByRole("region", { name: "Connect your Claude Code or Codex" }));
   expect(connect.getByRole("status")).toHaveTextContent("Waiting for gg-login");
-  expect(connect.getByText(/\/corridor\/gg-login\/v[\d.]+\/bin\/gg-login\.mjs$/)).toBeInTheDocument();
+  expect(connect.getByText(/^gg-login@[\d.]+$/)).toBeInTheDocument();
   await userEvent.type(screen.getByRole("textbox", { name: "Ask the AI" }), "Hello{Enter}");
   expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
   expect(s.calls.some((c) => c.url.endsWith("/agent"))).toBe(false);
 
+  // no model to pick while nothing is connected
+  expect(screen.getByText("No AI connected")).toBeInTheDocument();
+  expect(screen.queryByRole("combobox", { name: "Model" })).not.toBeInTheDocument();
+
   await userEvent.click(connect.getByRole("button", { name: "Codex" }));
   expect(connect.getByRole("heading", { name: /^Install Codex/ })).toBeInTheDocument();
-  expect(screen.getByRole("combobox", { name: "Model" })).toHaveValue("codex|gpt-6.2-sol");
 
-  s.ggLogin = { allowed: true, clis: { claude: { found: true }, codex: { found: false } } };
-  await waitFor(() => expect(connect.getByRole("status")).toHaveTextContent("gg-login can't find Codex"), {
-    timeout: 4000,
-  });
-  await userEvent.click(connect.getByRole("button", { name: "Claude Code" }));
-  expect(screen.queryByRole("region", { name: /^Connect/ })).not.toBeInTheDocument();
+  // Codex was being set up and gg-login has only Claude Code: the setup stays, and Claude Code can be used
+  s.ggLogin = { allowed: true, clis: { claude, codex: { found: false } } };
+  expect(await screen.findByText("Claude Code connected", {}, { timeout: 4000 })).toBeInTheDocument();
+  expect(screen.getByText("gg-login can't find Codex")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
-}, 10_000);
 
-it("starts on the CLI this computer has", async () => {
-  serve(
-    { ...fresh(), ggLogin: { allowed: true, clis: { claude: { found: false }, codex: { found: true } } } },
-    () => run({}),
-  );
+  s.ggLogin = both;
+  expect(
+    await screen.findByText("Claude Code and Codex connected", {}, { timeout: 4000 }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: /^Connect/ })).not.toBeInTheDocument();
+}, 12_000);
+
+it("offers only the models of the CLIs that are connected", async () => {
+  localStorage.setItem("rounds.agent", JSON.stringify({ harness: "claude-code", model: "sonnet" }));
+  const s: Server = {
+    ...fresh(),
+    ggLogin: { allowed: true, clis: { claude: { found: false }, codex } },
+  };
+  serve(s, () => run({}));
   renderPage(ada);
   await openAI();
-  await waitFor(() =>
-    expect(screen.getByRole("combobox", { name: "Model" })).toHaveValue("codex|gpt-6.2-sol"),
-  );
+  expect(await screen.findByText("Codex connected")).toBeInTheDocument();
+  const model = screen.getByRole("combobox", { name: "Model" });
+  expect(model).toHaveValue("codex|gpt-6.2-sol");
+  expect(within(model).queryByRole("option", { name: "Sonnet 5.6" })).not.toBeInTheDocument();
+
+  // the other one's setup opens and closes from the status
+  await userEvent.click(screen.getByRole("button", { name: "Connect Claude Code" }));
+  const setup = within(screen.getByRole("region", { name: "Connect your Claude Code" }));
+  expect(setup.getByRole("heading", { name: /^Install Claude Code/ })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("region", { name: /^Connect/ })).not.toBeInTheDocument();
+
+  // once it's there, the model picked before comes back
+  s.ggLogin = both;
+  expect(
+    await screen.findByText("Claude Code and Codex connected", {}, { timeout: 4000 }),
+  ).toBeInTheDocument();
+  expect(model).toHaveValue("claude-code|sonnet");
+}, 10_000);
+
+it("asks for an update when a CLI is there but doesn't list its models", async () => {
+  serve({ ...fresh(), ggLogin: { allowed: true, clis: { claude: { found: true }, codex } } }, () => run({}));
+  renderPage(ada);
+  await openAI();
+  await userEvent.click(await screen.findByRole("button", { name: "Connect Claude Code" }));
+  expect(screen.getByText("Claude Code didn't list its models. Update it and gg-login.")).toBeInTheDocument();
 });
 
 it("shows what the CLI said when a turn failed", async () => {

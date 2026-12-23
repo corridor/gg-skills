@@ -18,8 +18,8 @@ importers:
         specifier: 5.3.1
         version: 5.3.1
       gg-login:
-        specifier: github:corridor/gg-login#v0.2.0
-        version: https://codeload.github.com/corridor/gg-login/tar.gz/4b42985c0d192ef7c3bc60f054da6392e5c3dad6
+        specifier: 0.4.0
+        version: 0.4.0
       hast-util-to-text:
         specifier: 4.0.5
         version: 4.0.5
@@ -1105,9 +1105,8 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
-  gg-login@https://codeload.github.com/corridor/gg-login/tar.gz/4b42985c0d192ef7c3bc60f054da6392e5c3dad6:
-    resolution: {gitHosted: true, integrity: sha512-q7a/XX1MG2GN5uRNNnU68Sm/5l86LpF458s8AuGo4Ho+nVTF5Rc1pvUH4I5boj9XMr/IW0dQE0IEg3NJQs6SIw==, tarball: https://codeload.github.com/corridor/gg-login/tar.gz/4b42985c0d192ef7c3bc60f054da6392e5c3dad6}
-    version: 0.2.0
+  gg-login@0.4.0:
+    resolution: {integrity: sha512-B136+hONxqOIPLKKCGm6teN5Ac6Z3QsQQyX9rKZoNjseqynBRjcNnIcVdVdwvNKllegrJOTM0InLxzN5Hw5lhw==}
     engines: {node: '>=18'}
     hasBin: true
 
@@ -2664,7 +2663,7 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
-  gg-login@https://codeload.github.com/corridor/gg-login/tar.gz/4b42985c0d192ef7c3bc60f054da6392e5c3dad6: {}
+  gg-login@0.4.0: {}
 
   hachure-fill@0.5.2: {}
 

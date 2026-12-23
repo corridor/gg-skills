@@ -16,7 +16,7 @@ import {
 import { AnswerColumn } from "../AnswerColumn";
 import { ConsentDialog } from "../ConsentDialog";
 import { SourceLink } from "../SourceLink";
-import { ConnectAgent, useBridge } from "./ConnectAgent";
+import { ConnectAgent, ConnectionStatus, useBridge } from "./ConnectAgent";
 import { ChevronIcon, SendIcon } from "./icons";
 
 type TurnState = "working" | "done" | "failed" | "stopped";
@@ -30,6 +30,7 @@ type Turn = {
   /** What this turn changed, when it ended on this page; null for turns from before the page opened. */
   changes: Change[] | null;
 };
+/** The CLI and the id of its model. */
 type Choice = { harness: string; model: string };
 
 const CHOICE_KEY = "rounds.agent";
@@ -234,16 +235,25 @@ export function AgentPanel({
   }, []);
 
   const health = useBridge(shown);
-  const installed = (h: Harness) => health?.clis?.[LOCAL_CLI[h.id]]?.found === true;
-  // what the visitor picked, else the first one this computer has
-  const kept = harnesses.find((h) => h.id === chosen?.harness && h.models.includes(chosen.model));
-  const harness = kept ?? harnesses.find(installed) ?? harnesses.at(0);
-  const model = kept && chosen ? chosen.model : harness?.models[0];
-  const connected = harness !== undefined && health?.allowed === true && installed(harness);
+  // each CLI says which models it has
+  const modelsOf = (h: Harness) => (health?.allowed && health.clis?.[LOCAL_CLI[h.id]]?.models) || [];
+  const connected = harnesses.filter((h) => modelsOf(h).length > 0);
+  // what the visitor picked while it's there, else the default of the first one that is
+  const picks = connected.flatMap((h) => modelsOf(h).map((m) => ({ harness: h, model: m })));
+  const pick =
+    picks.find((p) => p.harness.id === chosen?.harness && p.model.id === chosen.model) ?? picks.at(0);
   const choose = (next: Choice) => {
     localStorage.setItem(CHOICE_KEY, JSON.stringify(next));
     setChosen(next);
   };
+
+  // the one whose setup is open: asked for, or the only way on while nothing is connected
+  const [setup, setSetup] = useState<string | null>(null);
+  const missing = harnesses.filter((h) => !connected.includes(h));
+  const connecting =
+    health === undefined
+      ? undefined
+      : (missing.find((h) => h.id === setup) ?? (connected.length === 0 ? missing.at(0) : undefined));
 
   // the chat whose turn is under way; a turn ends once, however many signals say so
   const open = useRef<string | null>(null);
@@ -375,7 +385,7 @@ export function AgentPanel({
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new turn scrolls to the newest
   useEffect(() => {
     if (list.current) list.current.scrollTop = list.current.scrollHeight;
-  }, [turns.length]);
+  }, [turns.length, setup]);
   useEffect(() => {
     const el = list.current;
     if (!el) return;
@@ -408,7 +418,8 @@ export function AgentPanel({
       setConsent({ text: message });
       return;
     }
-    if (!harness || !model || !connected || busy) return;
+    if (!pick || busy) return;
+    const { harness, model } = pick;
     setSending(true);
     setError(null);
     const files = getFiles();
@@ -416,13 +427,13 @@ export function AgentPanel({
       const r = await askAgent(slug, {
         text: message,
         harness: harness.id,
-        model,
+        model: { id: model.id, label: model.label },
         skill_id: skill?.id ?? null,
         files,
       });
       before.current = files;
       open.current = r.chat_id;
-      const agent = [harness.label, model, skill?.name].filter(Boolean).join(" · ");
+      const agent = [harness.label, model.label, skill?.name].filter(Boolean).join(" · ");
       setTurns((ts) => [
         ...ts,
         {
@@ -480,8 +491,16 @@ export function AgentPanel({
 
   return (
     <section className="ag" aria-label="AI">
+      {health !== undefined && harnesses.length > 0 && (
+        <ConnectionStatus
+          connected={connected}
+          missing={missing}
+          open={setup !== null && connecting !== undefined}
+          onSetup={(h) => setSetup(h?.id ?? null)}
+        />
+      )}
       <div className="ag-list" ref={list}>
-        {turns.length === 0 && (connected || health === undefined) && (
+        {turns.length === 0 && !connecting && (
           <div className="ag-empty">
             <ul>
               {suggestions.map((s) => (
@@ -545,12 +564,12 @@ export function AgentPanel({
             </div>
           );
         })}
-        {harness && health !== undefined && !connected && !working && (
+        {connecting && !working && (
           <ConnectAgent
-            health={health}
-            harnesses={harnesses}
-            harness={harness}
-            onHarness={(h) => choose({ harness: h.id, model: h.models[0] })}
+            health={health ?? null}
+            harnesses={missing}
+            harness={connecting}
+            onHarness={(h) => setSetup(h.id)}
           />
         )}
       </div>
@@ -580,7 +599,7 @@ export function AgentPanel({
             <button
               type="submit"
               className="ag-send"
-              disabled={!text.trim() || sending || !connected}
+              disabled={!text.trim() || sending || !pick}
               aria-label="Send"
             >
               <SendIcon />
@@ -589,25 +608,28 @@ export function AgentPanel({
         </div>
         <div className="ag-with">
           <SkillChooser value={skill} picked={picked} onChange={onSkill} disabled={busy} />
-          <select
-            aria-label="Model"
-            value={harness ? `${harness.id}|${model}` : ""}
-            onChange={(e) => {
-              const [h, m] = e.target.value.split("|");
-              choose({ harness: h, model: m });
-            }}
-            disabled={busy}
-          >
-            {harnesses.map((h) => (
-              <optgroup key={h.id} label={h.label}>
-                {h.models.map((m) => (
-                  <option key={m} value={`${h.id}|${m}`}>
-                    {m}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
+          {pick && (
+            <select
+              aria-label="Model"
+              title={pick.model.description}
+              value={`${pick.harness.id}|${pick.model.id}`}
+              onChange={(e) => {
+                const [h, m] = e.target.value.split("|");
+                choose({ harness: h, model: m });
+              }}
+              disabled={busy}
+            >
+              {connected.map((h) => (
+                <optgroup key={h.id} label={h.label}>
+                  {modelsOf(h).map((m) => (
+                    <option key={m.id} value={`${h.id}|${m.id}`}>
+                      {m.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          )}
         </div>
       </form>
       {consent && (

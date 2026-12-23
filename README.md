@@ -124,7 +124,7 @@ A hidden test that fails with a message like `Expected: a` and `Got: b`, on line
 
 A hosted service may not use a customer's Claude Code or Codex subscription for them. The CLI running on the customer's own computer may, so gg-login lets the site stay hosted while the agent runs there.
 
-1. The visitor starts gg-login with the command the AI tab shows. The page checks `http://127.0.0.1:5180/health` until gg-login answers and says this site is allowed.
+1. The visitor starts gg-login with the command the AI tab shows. The page checks `http://127.0.0.1:5180/health` until gg-login answers and says this site is allowed. The tab says which CLIs are connected and offers only their models.
 2. A message (`POST /api/rounds/{slug}/agent`) saves the files and opens a turn. The page claims it (`POST /api/rounds/chats/{id}/claim`) and gets the CLI, the model, the prompt, the files, and the skill. A turn can be claimed once. A second claim, after a reload in the middle of a turn, ends it as `interrupted`.
 3. gg-login puts the files in a workspace of its own, installs the skill as a project skill (`.claude/skills/<name>` or `.agents/skills/<name>`), and runs the CLI in the CLI's own sandbox, without the visitor's settings, MCP servers, or web access.
 4. The page forwards the CLI's lines (`POST …/lines`), which the server turns into the steps and text everyone sees, and at the end sends the files the turn left (`POST …/done`). They become the round's files.
@@ -132,9 +132,9 @@ A hosted service may not use a customer's Claude Code or Codex subscription for 
 - **Follow-ups** continue the same CLI session while the files are as the AI left them. After an edit, a run that opened a new part, or a change of model or skill, a new session starts with the files as they are now and the conversation so far.
 - **A turn that fails** says why in the CLI's own words, such as a plan's limit.
 - **A page that goes away** ends its turn: after `GGSKILLS_LOCAL_IDLE_S` (120 seconds by default) without a word from it, the worker closes the turn. The page sends an empty batch every 30 seconds while the CLI is quiet.
-- **Models.** Claude Code's are in `server/src/ggskills/harness/claude_code.py`; `GGSKILLS_LOCAL_CODEX_MODELS` lists Codex's.
+- **Models** come from the visitor's own CLIs: gg-login asks each one what it offers, and the AI tab lists that, with the CLI's default first. There is no list here to keep up to date. A newer model shows up once the visitor updates their CLI.
 
-gg-login is its own project, [corridor/gg-login](https://github.com/corridor/gg-login); any app can use it. It answers only sites the visitor approved: the command passes `--allow <this site>`, and any other site has to be approved in gg-login's terminal first. `web/` depends on the `gg-login` package from its GitHub release tag (`github:corridor/gg-login#v0.2.0`) and uses its client to talk to it. Until it's on npm, the AI tab has visitors download it from that tag on GitHub: `curl -fsSL https://raw.githubusercontent.com/corridor/gg-login/v0.2.0/bin/gg-login.mjs | node --input-type=module - --allow https://ggskills.genguardx.ai`, with Node 18 or later. The site also serves the same file at `/gg-login.mjs`, but Cloudflare's browser check on the live site turns `curl` away. To change gg-login, change it in its own repository, publish a new version, and bump the dependency in `web/package.json`.
+gg-login is its own project, [corridor/gg-login](https://github.com/corridor/gg-login); any app can use it. It answers only sites the visitor approved: the command passes `--allow <this site>`, and any other site has to be approved in gg-login's terminal first. `web/` depends on the `gg-login` package from npm and uses its client to talk to it. The AI tab has visitors start the same version with `npx -y gg-login@<version> --allow https://ggskills.genguardx.ai`, with Node 18 or later. To change gg-login, change it in its own repository, publish a new version, and bump the dependency in `web/package.json`.
 
 ## Admins
 

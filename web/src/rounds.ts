@@ -185,7 +185,7 @@ export const getResult = (slug: string) => call<Result>(`${at(slug)}/result`);
 export type AgentMessage = {
   text: string;
   harness: string;
-  model: string;
+  model: { id: string; label: string };
   skill_id: string | null;
   files: Files;
 };

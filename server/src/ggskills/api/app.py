@@ -29,7 +29,7 @@ def create_app(
         raise ValueError(
             f"GGSKILLS_SECRET_KEY must be at least {MIN_SECRET_KEY_CHARS} characters: it signs the session cookie"
         )
-    registry = harnesses(settings)
+    registry = harnesses()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(

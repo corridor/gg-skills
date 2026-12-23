@@ -6,9 +6,6 @@ class Codex:
     label = "Codex"
     cli = "codex"
 
-    def __init__(self, models: dict[str, str]) -> None:
-        self.models = models
-
     def first_prompt(self, task: str, skill_name: str | None) -> str:
         return f"${skill_name} {task}" if skill_name else task
 

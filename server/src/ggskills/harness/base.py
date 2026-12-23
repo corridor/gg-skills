@@ -10,8 +10,6 @@ class Harness(Protocol):
     label: str
     # gg-login's name for the CLI
     cli: str
-    # what the visitor sees, and the CLI's own id for it
-    models: dict[str, str]
 
     def first_prompt(self, task: str, skill_name: str | None) -> str: ...
 

@@ -73,10 +73,42 @@ function Terminal({ lines, label }: { lines: { cmd: string; note?: string }[]; l
   );
 }
 
+/** Which of the visitor's CLIs the AI can run on right now, and the way to add the other. */
+export function ConnectionStatus({
+  connected,
+  missing,
+  open,
+  onSetup,
+}: {
+  connected: Harness[];
+  missing: Harness[];
+  /** Whether a setup the visitor asked for is on show. */
+  open: boolean;
+  onSetup: (harness: Harness | null) => void;
+}) {
+  return (
+    <div className="ag-status">
+      <p className={connected.length > 0 ? "on" : undefined} role="status">
+        <span aria-hidden="true" />
+        {connected.length > 0
+          ? `${connected.map((h) => h.label).join(" and ")} connected`
+          : "No AI connected"}
+      </p>
+      {connected.length > 0 &&
+        missing.map((h) => (
+          <button key={h.id} type="button" aria-expanded={open} onClick={() => onSetup(open ? null : h)}>
+            {open ? "Close" : `Connect ${h.label}`}
+          </button>
+        ))}
+    </div>
+  );
+}
+
 type Props = {
   health: BridgeHealth | null;
+  /** The ones that aren't connected. */
   harnesses: Harness[];
-  /** The one the AI is set to run on. */
+  /** The one being set up. */
   harness: Harness;
   onHarness: (harness: Harness) => void;
 };
@@ -85,22 +117,27 @@ type Props = {
 export function ConnectAgent({ health, harnesses, harness, onHarness }: Props) {
   const cli = LOCAL_CLI[harness.id];
   const missing = health?.allowed === true;
+  const names = harnesses.map((h) => h.label).join(" or ");
   const status = missing
-    ? `gg-login can't find ${harness.label}`
+    ? health.clis?.[cli]?.found
+      ? `${harness.label} didn't list its models. Update it and gg-login.`
+      : `gg-login can't find ${harness.label}`
     : health
       ? "Allow this site in gg-login"
       : "Waiting for gg-login";
   return (
     <section className="connect" aria-labelledby="connect-title">
-      <h2 id="connect-title">Connect your Claude Code or Codex</h2>
+      <h2 id="connect-title">Connect your {names}</h2>
       <p>The AI runs on this computer, on your own subscription.</p>
-      <fieldset className="connect-pick" aria-label="AI">
-        {harnesses.map((h) => (
-          <button key={h.id} type="button" aria-pressed={h.id === harness.id} onClick={() => onHarness(h)}>
-            {h.label}
-          </button>
-        ))}
-      </fieldset>
+      {harnesses.length > 1 && (
+        <fieldset className="connect-pick" aria-label="AI">
+          {harnesses.map((h) => (
+            <button key={h.id} type="button" aria-pressed={h.id === harness.id} onClick={() => onHarness(h)}>
+              {h.label}
+            </button>
+          ))}
+        </fieldset>
+      )}
       <ol>
         <li>
           <h3>Install {harness.label} and sign in, if you haven't</h3>

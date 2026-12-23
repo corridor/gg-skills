@@ -1450,6 +1450,55 @@ body.dragging-y .ide-split.y:active::after {
   padding: 0;
   list-style: none;
 }
+/* What the AI can run on right now */
+.ag-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 42px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13.5px;
+  line-height: 20px;
+}
+.ag-status p {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  color: var(--dim);
+}
+.ag-status p > span {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+.ag-status p.on {
+  color: var(--text);
+}
+.ag-status p.on > span {
+  border-color: var(--ok);
+  background: var(--ok);
+}
+.ag-status button {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.ag-status button:hover {
+  color: var(--text);
+}
+
 /* Connecting gg-login, in the AI's place until it's there */
 .connect {
   display: flex;
